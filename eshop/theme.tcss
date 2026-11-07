@@ -1,0 +1,90 @@
+Screen {
+    background: #0e1525;
+    color: #e0e7fa;
+}
+
+Header {
+    background: #17253d;
+    color: #f6f9ff;
+}
+Footer {
+    background: #17253d;
+}
+
+#shell {
+    padding: 1 2;
+}
+
+#top-row, #sub-row, #identity-row, #action-row {
+    height: 3;
+    width: 100%;
+    align-vertical: middle;
+    margin-bottom: 1;
+}
+
+#top-row { background: #1b2b47; padding: 0 1; }
+#sub-row { background: #142239; padding: 0 1; }
+#identity-row { background: #1b2b47; padding: 0 1; }
+
+.toolbar-label {
+    width: auto;
+    margin-right: 1;
+    color: #8eb6ea;
+    text-style: bold;
+}
+
+#backend { width: 2fr; }
+#section { width: 1fr; }
+#currency { width: 16; }
+#connection { width: 16; color: #55daaa; margin-left: 1; text-style: bold; }
+#db-label { width: 1fr; color: #b1c6e6; }
+#identity { width: 1fr; color: #e2edff; padding: 0 1; }
+
+#records {
+    height: 1fr;
+    background: #0e182a;
+    border: round #314b6f;
+}
+#records:focus { border: round #5887d7; }
+#hint {
+    color: #9eb6d4;
+    margin-top: 1;
+    margin-bottom: 1;
+    height: 2;
+}
+
+Button { margin-right: 1; min-width: 11; }
+#action-row { height: 3; }
+
+FormDialog, MessageDialog {
+    align: center middle;
+    background: #0009;
+}
+#dialog, #message-dialog {
+    background: #1a2941;
+    border: round #6591d3;
+    width: 74;
+    max-width: 94%;
+    max-height: 88%;
+    height: auto;
+    padding: 1 2;
+}
+#dialog { height: auto; min-height: 13; }
+#dialog-fields {
+    height: auto;
+    max-height: 23;
+}
+#message-dialog { height: 17; }
+#message-scroll { height: 1fr; }
+.dialog-title {
+    text-style: bold;
+    color: #f8fbff;
+    height: 2;
+    content-align: center middle;
+    background: #253d60;
+}
+.dialog-subtitle { color: #b6cce9; margin: 1 0; }
+.field-label { margin-top: 1; color: #b4c7e8; }
+Input { margin-bottom: 0; }
+.message-body { margin: 1 0; }
+.dialog-buttons { height: 3; align-horizontal: right; margin-top: 1; }

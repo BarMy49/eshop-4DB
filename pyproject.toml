@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eshop-4db"
+version = "1.0.0"
+description = "Sklep TUI z czterema modelami baz danych: relacyjnym, relacyjno-obiektowym, obiektowym i NoSQL"
+requires-python = ">=3.11"
+dependencies = [
+  "textual>=1.0,<8",
+  "psycopg[binary]>=3.2,<4",
+  "ZODB>=6,<7",
+  "pymongo>=4.6,<5",
+  "python-dotenv>=1,<2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+eshop-tui = "eshop.app:main"
+
+[tool.setuptools.packages.find]
+include = ["eshop*"]
+
+[tool.setuptools.package-data]
+eshop = ["theme.tcss", "schemas/*.sql"]
