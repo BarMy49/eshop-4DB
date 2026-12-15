@@ -11,7 +11,7 @@ Projekt na **DBwAS**: cztery działające warianty trwałości danych, jedna apl
 | Obiektowa | ZODB | `Persistent` obiekty Python, referencje między obiektami, `OOBTree`, transakcje | `eshop/backends/zodb_db.py` |
 | NoSQL | MongoDB 7 | dokumenty `users`, `products`, `categories`, `carts`, `orders`, `rates` | `eshop/backends/mongo_db.py` |
 
-**Ważne:** każda implementacja przechowuje własne dane. Zmiana silnika nie kopiuje danych ani nie przenosi sesji użytkownika. Przełączenie pozwala wykonywać identyczne operacje w czterech modelach danych.
+**Ważne:** każda implementacja przechowuje własne dane. Zmiana silnika nie kopiuje danych. Zalogowany użytkownik pozostaje zalogowany, jeśli w nowej bazie istnieje konto o tym samym e-mailu (ID i rola pochodzą z nowej bazy, hasło nie jest ponownie sprawdzane); w przeciwnym razie następuje wylogowanie. Przełączenie pozwala wykonywać identyczne operacje w czterech modelach danych.
 
 ## Uruchomienie — Windows 11 (PowerShell)
 
@@ -55,7 +55,7 @@ Jeśli zmienisz hasło *po utworzeniu wolumenów*, Postgres/MongoDB nie zmieni i
 2. Wybierz przycisk **Dane demo** i zaakceptuj potwierdzenie. Dane nie kasują istniejących rekordów; ponowne uruchomienie jest idempotentne dla nazw produktów, kategorii i kont demonstracyjnych.
 3. Zaloguj się jako administrator (`admin@demo.local`) lub klient (`klient@demo.local`). Hasło dla obu: **`Demo123!change`**.
 4. Przejdź do produktów, wybierz pozycję, kliknij **Do koszyka +**, przejdź do koszyka i wybierz **Złóż zamówienie**.
-5. Na górze wybierz **Relacyjno-obiektowa · PostgreSQL**, **Obiektowa · ZODB** lub **NoSQL · MongoDB**. Dla każdej bazy wczytaj osobno **Dane demo**. Logowanie jest niezależne.
+5. Na górze wybierz **Relacyjno-obiektowa · PostgreSQL**, **Obiektowa · ZODB** lub **NoSQL · MongoDB**. Dla każdej bazy wczytaj osobno **Dane demo**. Po przełączeniu pozostajesz zalogowany, o ile konto o tym e-mailu istnieje w nowej bazie.
 6. Porównaj produkty, kategorie, zagnieżdżone zamówienia, zmiany cen, ranking popularności, role i waluty.
 
 **Nie używaj loginów demonstracyjnych na publicznym serwerze.** Nie ma samodzielnego serwera WWW — TUI jest programem lokalnym, służącym do prezentacji modeli danych.

@@ -7,4 +7,4 @@
 - **Kursy walut:** zapisywane lokalnie przez administratora; nie pobieramy automatycznie kursów NBP. Kurs opisany jest jako jednostki waluty docelowej za 1 PLN.
 - **Poprzednie zamówienia:** produkty są usuwane logicznie, a pozycje zamówień mają migawki nazwy i ceny. Nie ma modelu płatności, stanów magazynowych ani rzeczywistej integracji z dostawcą płatności.
 - **Walidacja:** TUI sprawdza wprowadzane dane. Pełna egzekucja zasad w środowisku z wieloma klientami wymaga dodatkowych ograniczeń i kontroli uprawnień po stronie usług bazodanowych.
-- **Migracja:** przełączenie aktywnej bazy danych nie przenosi rekordów ani sesji — dane każdej implementacji są izolowane.
+- **Migracja:** przełączenie aktywnej bazy danych nie przenosi rekordów — dane każdej implementacji są izolowane. Sesja jest przenoszona tylko po adresie e-mail: jeśli konto istnieje w nowej bazie, użytkownik pozostaje zalogowany na tamtejszym rekordzie (z tamtejszą rolą) bez ponownej weryfikacji hasła; w przeciwnym razie zostaje wylogowany.

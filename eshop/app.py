@@ -205,8 +205,17 @@ class EShopApp(App):
             finally:
                 self._changing_backend = False
             return
+        # Sesja przechodzi do nowej bazy po e-mailu: każda baza ma własne konta,
+        # więc ID i rola pochodzą z rekordu w nowej bazie.
+        email = self.user["email"] if self.user else None
+        user = None
+        if email:
+            try:
+                user = new.get_user_by_email(email)
+            except Exception:
+                user = None
         old = self.backend
-        self.backend, self.backend_id, self.user = new, key, None
+        self.backend, self.backend_id, self.user = new, key, user
         if old:
             try:
                 old.close()
@@ -214,7 +223,12 @@ class EShopApp(App):
                 pass
         self.query_one("#connection", Static).update("● POŁĄCZONO")
         self.query_one("#db-label", Static).update(new.label)
-        self.notify(f"Aktywna baza: {new.label}", severity="information")
+        if user:
+            self.notify(f"Aktywna baza: {new.label}\nNadal zalogowano: {user['email']} ({user['role']})", severity="information")
+        elif email:
+            self.notify(f"Aktywna baza: {new.label}\nKonto {email} nie istnieje w tej bazie — wylogowano.", severity="warning", timeout=8)
+        else:
+            self.notify(f"Aktywna baza: {new.label}", severity="information")
         self.refresh_data()
 
     def _admin(self) -> bool:
