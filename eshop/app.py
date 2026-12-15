@@ -25,6 +25,9 @@ from eshop.backends.sqlite_db import SQLiteStore
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env", override=False)
 
+# Znacznik pustego Select: Textual < 8 używa Select.BLANK, nowsze wersje Select.NULL.
+SELECT_EMPTY = getattr(Select, "NULL", getattr(Select, "BLANK", None))
+
 BACKENDS = (
     ("Relacyjna · SQLite", "sqlite"),
     ("Relacyjno-obiektowa · PostgreSQL", "postgres"),
@@ -202,8 +205,17 @@ class EShopApp(App):
             finally:
                 self._changing_backend = False
             return
+        # Sesja przechodzi do nowej bazy po e-mailu: każda baza ma własne konta,
+        # więc ID i rola pochodzą z rekordu w nowej bazie.
+        email = self.user["email"] if self.user else None
+        user = None
+        if email:
+            try:
+                user = new.get_user_by_email(email)
+            except Exception:
+                user = None
         old = self.backend
-        self.backend, self.backend_id, self.user = new, key, None
+        self.backend, self.backend_id, self.user = new, key, user
         if old:
             try:
                 old.close()
@@ -211,7 +223,12 @@ class EShopApp(App):
                 pass
         self.query_one("#connection", Static).update("● POŁĄCZONO")
         self.query_one("#db-label", Static).update(new.label)
-        self.notify(f"Aktywna baza: {new.label}", severity="information")
+        if user:
+            self.notify(f"Aktywna baza: {new.label}\nNadal zalogowano: {user['email']} ({user['role']})", severity="information")
+        elif email:
+            self.notify(f"Aktywna baza: {new.label}\nKonto {email} nie istnieje w tej bazie — wylogowano.", severity="warning", timeout=8)
+        else:
+            self.notify(f"Aktywna baza: {new.label}", severity="information")
         self.refresh_data()
 
     def _admin(self) -> bool:
@@ -226,11 +243,11 @@ class EShopApp(App):
 
     def _section(self) -> str:
         value = self.query_one("#section", Select).value
-        return str(value) if value != Select.NULL else "products"
+        return str(value) if value != SELECT_EMPTY else "products"
 
     def _currency(self) -> str:
         value = self.query_one("#currency", Select).value
-        return str(value) if value != Select.NULL else "PLN"
+        return str(value) if value != SELECT_EMPTY else "PLN"
 
     def _selected(self) -> dict:
         table = self.query_one("#records", DataTable)
@@ -364,7 +381,7 @@ class EShopApp(App):
             elif action == "login":
                 self._login()
             elif action == "register":
-                self._register()
+                self._register_user()
             elif action == "logout":
                 self.user = None
                 self.refresh_data()
@@ -397,7 +414,7 @@ class EShopApp(App):
             self.notify(f"Zalogowano: {user['email']}")
         self._field_modal("Logowanie", fields, apply)
 
-    def _register(self):
+    def _register_user(self):
         fields = [("email","E-mail","",False),("name","Imię i nazwisko","",False),
                   ("address","Adres dostawy (opcjonalnie)","",False),("password","Hasło (min. 8 znaków)","",True)]
         def apply(d):
