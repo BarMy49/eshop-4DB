@@ -25,6 +25,9 @@ from eshop.backends.sqlite_db import SQLiteStore
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env", override=False)
 
+# Znacznik pustego Select: Textual < 8 używa Select.BLANK, nowsze wersje Select.NULL.
+SELECT_EMPTY = getattr(Select, "NULL", getattr(Select, "BLANK", None))
+
 BACKENDS = (
     ("Relacyjna · SQLite", "sqlite"),
     ("Relacyjno-obiektowa · PostgreSQL", "postgres"),
@@ -226,11 +229,11 @@ class EShopApp(App):
 
     def _section(self) -> str:
         value = self.query_one("#section", Select).value
-        return str(value) if value != Select.NULL else "products"
+        return str(value) if value != SELECT_EMPTY else "products"
 
     def _currency(self) -> str:
         value = self.query_one("#currency", Select).value
-        return str(value) if value != Select.NULL else "PLN"
+        return str(value) if value != SELECT_EMPTY else "PLN"
 
     def _selected(self) -> dict:
         table = self.query_one("#records", DataTable)
@@ -364,7 +367,7 @@ class EShopApp(App):
             elif action == "login":
                 self._login()
             elif action == "register":
-                self._register()
+                self._register_user()
             elif action == "logout":
                 self.user = None
                 self.refresh_data()
@@ -397,7 +400,7 @@ class EShopApp(App):
             self.notify(f"Zalogowano: {user['email']}")
         self._field_modal("Logowanie", fields, apply)
 
-    def _register(self):
+    def _register_user(self):
         fields = [("email","E-mail","",False),("name","Imię i nazwisko","",False),
                   ("address","Adres dostawy (opcjonalnie)","",False),("password","Hasło (min. 8 znaków)","",True)]
         def apply(d):
