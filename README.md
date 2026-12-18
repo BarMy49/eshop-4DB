@@ -6,12 +6,14 @@ Projekt na **DBwAS**: cztery działające warianty trwałości danych, jedna apl
 
 | Wariant | Silnik | Rzeczywista struktura fizyczna | Plik projektu |
 |---|---|---|---|
-| Relacyjna | SQLite | 7 tabel relacyjnych + indeksy, FK, widok | `eshop/schemas/01_relational_sqlite.sql` |
-| Relacyjno-obiektowa | PostgreSQL 17 | typy `contact_t`, `money_t`, `cart_line_t[]`, `order_line_t[]`, funkcje i widok | `eshop/schemas/02_object_relational_postgres.sql` |
-| Obiektowa | ZODB | `Persistent` obiekty Python, referencje między obiektami, `OOBTree`, transakcje | `eshop/backends/zodb_db.py` |
-| NoSQL | MongoDB 7 | dokumenty `users`, `products`, `categories`, `carts`, `orders`, `rates` | `eshop/backends/mongo_db.py` |
+| Relacyjna | SQLite | 7 tabel: `klient`, `kategoria`, `produkt`, `koszyk`, `pozycja_koszyka`, `zamowienie`, `pozycja_zamowienia` | `eshop/schemas/01_relational_sqlite.sql` |
+| Relacyjno-obiektowa | PostgreSQL 17 | 7 typów (`klient_t`, …, `pozycja_zamowienia_t`), 5 tabel typowanych, REF (uuid + FK), NESTED TABLE (tablice typów), funkcje-metody | `eshop/schemas/02_object_relational_postgres.sql` |
+| Obiektowa | ZODB | klasy `Klient`, `Kategoria`, `Produkt`, `Koszyk`, `PozycjaKoszyka`, `Zamowienie`, `PozycjaZamowienia` z referencjami i metodami | `eshop/backends/zodb_db.py` |
+| NoSQL | MongoDB 7 | 5 kolekcji: `klienci`, `kategorie`, `produkty`, `koszyki`, `zamowienia` (pozycje zagnieżdżone) | `eshop/backends/mongo_db.py` |
 
-**Ważne:** każda implementacja przechowuje własne dane. Zmiana silnika nie kopiuje danych. Zalogowany użytkownik pozostaje zalogowany, jeśli w nowej bazie istnieje konto o tym samym e-mailu (ID i rola pochodzą z nowej bazy, hasło nie jest ponownie sprawdzane); w przeciwnym razie następuje wylogowanie. Przełączenie pozwala wykonywać identyczne operacje w czterech modelach danych.
+Wszystkie cztery schematy odpowiadają diagramom projektu — opis i diagramy w [`docs/design.md`](docs/design.md).
+
+**Ważne:** każda implementacja przechowuje własne dane. Zmiana silnika nie kopiuje danych. Zalogowany użytkownik pozostaje zalogowany, jeśli w nowej bazie istnieje konto o tym samym loginie (ID pochodzi z nowej bazy, hasło nie jest ponownie sprawdzane); w przeciwnym razie następuje wylogowanie. Przełączenie pozwala wykonywać identyczne operacje w czterech modelach danych.
 
 ## Uruchomienie — Windows 11 (PowerShell)
 
@@ -53,23 +55,23 @@ Jeśli zmienisz hasło *po utworzeniu wolumenów*, Postgres/MongoDB nie zmieni i
 
 1. Uruchom TUI — domyślnie aktywna jest lokalna **SQLite**.
 2. Wybierz przycisk **Dane demo** i zaakceptuj potwierdzenie. Dane nie kasują istniejących rekordów; ponowne uruchomienie jest idempotentne dla nazw produktów, kategorii i kont demonstracyjnych.
-3. Zaloguj się jako administrator (`admin@demo.local`) lub klient (`klient@demo.local`). Hasło dla obu: **`Demo123!change`**.
+3. Zaloguj się loginem `admin` (administrator) lub `klient`. Hasło dla obu: **`Demo123!change`**.
 4. Przejdź do produktów, wybierz pozycję, kliknij **Do koszyka +**, przejdź do koszyka i wybierz **Złóż zamówienie**.
-5. Na górze wybierz **Relacyjno-obiektowa · PostgreSQL**, **Obiektowa · ZODB** lub **NoSQL · MongoDB**. Dla każdej bazy wczytaj osobno **Dane demo**. Po przełączeniu pozostajesz zalogowany, o ile konto o tym e-mailu istnieje w nowej bazie.
-6. Porównaj produkty, kategorie, zagnieżdżone zamówienia, zmiany cen, ranking popularności, role i waluty.
+5. Na górze wybierz **Relacyjno-obiektowa · PostgreSQL**, **Obiektowa · ZODB** lub **NoSQL · MongoDB**. Dla każdej bazy wczytaj osobno **Dane demo**. Po przełączeniu pozostajesz zalogowany, o ile konto o tym loginie istnieje w nowej bazie.
+6. Porównaj produkty, kategorie, zagnieżdżone zamówienia, zmiany cen, wskaźnik popularności i ceny w innych walutach.
 
 **Nie używaj loginów demonstracyjnych na publicznym serwerze.** Nie ma samodzielnego serwera WWW — TUI jest programem lokalnym, służącym do prezentacji modeli danych.
 
 ## Funkcje aplikacji TUI
 
 - Przełączanie aktywnej bazy z listy rozwijanej oraz `Ctrl+1` (SQLite), `Ctrl+2` (PostgreSQL), `Ctrl+3` (ZODB), `Ctrl+4` (MongoDB).
-- Rejestracja, logowanie, wylogowanie, aktualizacja profilu; hasła PBKDF2-SHA256 z losową solą.
-- Kategorie (w tym `parent_id`), produkty (dodaj/edytuj/dezaktywuj), katalog i opisy.
+- Rejestracja (login, imię, nazwisko, e-mail), logowanie loginem, wylogowanie, aktualizacja profilu; hasła PBKDF2-SHA256 z losową solą.
+- Kategorie i produkty (dodaj/edytuj/usuń — administrator), katalog i opisy.
 - Koszyk z modyfikowaniem ilości oraz składanie zamówień.
-- Historia zamówień ze snapshotami nazw i cen; status zamówienia zmieniany przez administratora.
-- Liczniki popularności: wyświetlenia i sprzedane sztuki.
-- Zarządzanie kursami walut (ręczne wartości w przeliczeniu na 1 PLN) i podgląd cen w wybranej walucie.
-- Podgląd użytkowników i modyfikowanie ról przez administratora.
+- Historia zamówień z ceną z chwili zakupu.
+- Wskaźnik popularności: +1 za wyświetlenie szczegółów, +N za N sprzedanych sztuk.
+- Podgląd cen w EUR/USD/GBP (stałe kursy w `eshop/core.py`, nie w bazie).
+- Podgląd i edycja danych klientów przez administratora. Administratorzy: loginy z `ESHOP_ADMINS` w `.env` (domyślnie `admin`).
 - Potwierdzenia operacji destrukcyjnych i walidacja danych.
 
 ## Architektura
@@ -110,7 +112,7 @@ Przykłady zapytań do pokazania na zajęciach: [`docs/query_examples.md`](docs/
 .\.venv\Scripts\python.exe -m pytest -q tests     # Windows
 ```
 
-Do tego potrzebujesz `pip install -e ".[dev]"`. Testy automatyczne obejmują SQLite i zgodność kontraktu czterech adapterów. Testów integracyjnych PostgreSQL, MongoDB i ZODB **nie uruchomiono w środowisku budowania**, ponieważ nie były dostępne ich biblioteki / Docker. Po instalacji uruchom aplikację i wykonaj scenariusz demonstracyjny osobno w każdej z baz.
+Do tego potrzebujesz `pip install -e ".[dev]"`. Te same testy uruchamiane są na każdym adapterze: SQLite i ZODB zawsze, MongoDB przez `mongomock` (lub prawdziwy serwer: `ESHOP_TEST_MONGO_URI`), PostgreSQL po ustawieniu `ESHOP_TEST_PG_DSN` (**test usuwa schemat `eshop` w tej bazie** — użyj osobnej bazy testowej).
 
 ## Struktura repozytorium
 
@@ -138,14 +140,14 @@ eshop-4db/
 │   ├── query_examples.md
 │   └── limitations.md
 └── tests/
-    ├── test_sqlite.py
+    ├── test_backends.py
     └── test_adapter_contract.py
 ```
 
 ## Ograniczenia
 
-Szczegóły: [`docs/limitations.md`](docs/limitations.md). Zwłaszcza MongoDB standalone nie zapewnia tutaj wielodokumentowego ACID podczas checkout. Kursy są demonstracyjne i wpisywane ręcznie, bez pobierania aktualnych danych NBP. Nie jest to system do zastosowania produkcyjnego.
+Szczegóły: [`docs/limitations.md`](docs/limitations.md). Zwłaszcza MongoDB standalone nie zapewnia tutaj wielodokumentowego ACID podczas checkout. Kursy walut są stałymi demonstracyjnymi w kodzie (nie ma ich w schematach), bez pobierania danych NBP. Nie jest to system do zastosowania produkcyjnego.
 
 ## Podstawa wymagań
 
-Projekt rozwija założenia sklepu z materiału `DBwAS1.pdf`: konta klientów, produkty/kategorie, waluty, popularność, koszyk i zamówienia. Uwzględniono trzy propozycje schematu relacyjnego (m.in. role użytkowników, hierarchia kategorii oraz historia cen poprzez snapshot w zamówieniu).
+Projekt rozwija założenia sklepu z materiału `DBwAS1.pdf`: konta klientów, produkty/kategorie, popularność, koszyk i zamówienia. Struktura danych we wszystkich czterech bazach odpowiada diagramom projektu (relacyjno-obiektowy, obiektowy, NoSQL); cena z chwili zakupu jest zachowana w pozycji zamówienia.

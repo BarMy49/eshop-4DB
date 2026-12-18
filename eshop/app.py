@@ -5,9 +5,6 @@
 from __future__ import annotations
 
 import os
-import re
-import sqlite3
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -17,8 +14,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Select, Static
 
-from eshop.core import (ROLES, STATUSES, ShopError, cents, converted, hash_password,
-                        positive_int, price_str, require, seed_demo, validate_email, verify_password)
+from eshop.core import (RATES, ShopError, cents, converted, hash_password, is_admin,
+                        positive_int, price_str, require, seed_demo, validate_email,
+                        validate_login, verify_password)
 from eshop.backends.sqlite_db import SQLiteStore
 
 
@@ -37,9 +35,13 @@ BACKENDS = (
 SECTIONS = (
     ("Produkty", "products"), ("Kategorie", "categories"),
     ("Koszyk", "cart"), ("Zamówienia", "orders"),
-    ("Popularność", "popular"), ("Waluty", "rates"),
-    ("Użytkownicy", "users"),
+    ("Popularność", "popular"), ("Klienci", "users"),
 )
+
+
+def short(id) -> str:
+    """Skrócony UUID/ObjectId do wyświetlenia w tabeli (pełny w szczegółach)."""
+    return str(id)[:8]
 
 
 def make_backend(key: str):
@@ -138,7 +140,6 @@ class EShopApp(App):
         self.user: dict | None = None
         self.rows: list[dict] = []
         self._changing_backend = False
-        self._currency_choices = ("PLN",)
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -151,7 +152,7 @@ class EShopApp(App):
             with Horizontal(id="sub-row"):
                 yield Select(SECTIONS, value="products", allow_blank=False, id="section")
                 yield Static("Waluta:", classes="toolbar-label")
-                yield Select([("PLN", "PLN")], value="PLN", allow_blank=False, id="currency")
+                yield Select([(x, x) for x in RATES], value="PLN", allow_blank=False, id="currency")
                 yield Button("Odśwież", id="refresh", variant="default")
                 yield Button("Dane demo", id="seed", variant="warning")
             with Horizontal(id="identity-row"):
@@ -205,13 +206,13 @@ class EShopApp(App):
             finally:
                 self._changing_backend = False
             return
-        # Sesja przechodzi do nowej bazy po e-mailu: każda baza ma własne konta,
-        # więc ID i rola pochodzą z rekordu w nowej bazie.
-        email = self.user["email"] if self.user else None
+        # Sesja przechodzi do nowej bazy po loginie: każda baza ma własne konta,
+        # więc ID pochodzi z rekordu w nowej bazie.
+        login = self.user["login"] if self.user else None
         user = None
-        if email:
+        if login:
             try:
-                user = new.get_user_by_email(email)
+                user = new.get_user_by_login(login)
             except Exception:
                 user = None
         old = self.backend
@@ -224,15 +225,15 @@ class EShopApp(App):
         self.query_one("#connection", Static).update("● POŁĄCZONO")
         self.query_one("#db-label", Static).update(new.label)
         if user:
-            self.notify(f"Aktywna baza: {new.label}\nNadal zalogowano: {user['email']} ({user['role']})", severity="information")
-        elif email:
-            self.notify(f"Aktywna baza: {new.label}\nKonto {email} nie istnieje w tej bazie — wylogowano.", severity="warning", timeout=8)
+            self.notify(f"Aktywna baza: {new.label}\nNadal zalogowano: {user['login']}", severity="information")
+        elif login:
+            self.notify(f"Aktywna baza: {new.label}\nKonto {login} nie istnieje w tej bazie — wylogowano.", severity="warning", timeout=8)
         else:
             self.notify(f"Aktywna baza: {new.label}", severity="information")
         self.refresh_data()
 
     def _admin(self) -> bool:
-        return bool(self.user and self.user.get("role") == "admin")
+        return is_admin(self.user)
 
     def _require_user(self) -> int:
         require(self.user is not None, "Zaloguj się, aby wykonać tę operację.")
@@ -278,7 +279,7 @@ class EShopApp(App):
     def _error(self, exc):
         text = str(exc)
         if "UNIQUE constraint" in text or "unique constraint" in text or "duplicate key" in text or "E11000" in text:
-            text = "Wartość musi być unikalna (e-mail lub nazwa kategorii)."
+            text = "Wartość musi być unikalna (login, e-mail lub nazwa kategorii)."
         elif "FOREIGN KEY constraint" in text or "foreign key constraint" in text:
             text = "Nie można usunąć rekordu, ponieważ istnieją powiązane rekordy."
         self.notify(text[:350], severity="error", timeout=8)
@@ -286,75 +287,53 @@ class EShopApp(App):
     def _update_toolbar(self) -> None:
         logged = self.user is not None
         self.query_one("#identity", Static).update(
-            f"{self.user['full_name']}  ·  {self.user['email']}  ·  {self.user['role'].upper()}" if logged else "Gość · przeglądanie katalogu"
+            f"{self.user['first_name']} {self.user['last_name']}  ·  {self.user['login']}  ·  {'ADMIN' if self._admin() else 'KLIENT'}" if logged else "Gość · przeglądanie katalogu"
         )
         for id, visible in (("login",not logged),("register",not logged),("profile",logged),("logout",logged)):
             self.query_one(f"#{id}", Button).display = visible
         section = self._section()
         admin = self._admin()
-        self.query_one("#add", Button).display = admin and section in ("products", "categories", "rates")
-        self.query_one("#edit", Button).display = (admin and section in ("products","categories","rates","orders","users")) or (logged and section == "cart")
-        self.query_one("#delete", Button).display = (admin and section in ("products","categories","rates")) or (logged and section == "cart")
+        self.query_one("#add", Button).display = admin and section in ("products", "categories")
+        self.query_one("#edit", Button).display = (admin and section in ("products","categories","users")) or (logged and section == "cart")
+        self.query_one("#delete", Button).display = (admin and section in ("products","categories")) or (logged and section == "cart")
         self.query_one("#cart-add", Button).display = logged and section == "products"
         self.query_one("#checkout", Button).display = logged and section == "cart"
         self.query_one("#details", Button).display = section in ("products", "popular", "orders")
-
-    def _change_currencies(self, rates: list[dict]) -> None:
-        select = self.query_one("#currency", Select)
-        old = str(select.value)
-        values = sorted({"PLN", *[r["code"] for r in rates]})
-        if tuple(values) != self._currency_choices:
-            self._currency_choices = tuple(values)
-            select.set_options([(x,x) for x in values])
-        if old in values:
-            select.value = old
-        else:
-            select.value = "PLN"
 
     def refresh_data(self) -> None:
         if self.backend is None:
             return
         self._update_toolbar()
         try:
-            rates = self.backend.list_rates()
-            valid_codes = {"PLN", *[r["code"] for r in rates]}
-            if self._currency() not in valid_codes:
-                self.query_one("#currency", Select).value = "PLN"
-            self._change_currencies(rates)
-            rate = {x["code"]:x["per_pln"] for x in rates}.get(self._currency(), "1")
+            rate = RATES.get(self._currency(), "1")
             sec = self._section()
             hint = "Wybierz wiersz. Dane pozostają osobno w każdej bazie."
             if sec in ("products", "popular"):
                 rows = self.backend.list_products()
                 if sec == "popular":
-                    rows.sort(key=lambda x:(-x["purchases"],-x["views"],x["id"]))
-                headers = ("ID","Produkt","Kategoria","PLN","Cena " + self._currency(),"Wyświetlenia","Sprzedane")
-                table_rows = [(x["id"],x["name"],x["category"],price_str(x["price_cents"]),converted(x["price_cents"],rate),x["views"],x["purchases"]) for x in rows]
-                hint = "Popularność: liczba sprzedanych sztuk, następnie wyświetleń. Szczegóły zwiększają licznik wyświetleń."
+                    rows.sort(key=lambda x:(-x["popularity"],x["name"]))
+                headers = ("ID","Produkt","Kategoria","PLN","Cena " + self._currency(),"Wskaźnik popularności")
+                table_rows = [(short(x["id"]),x["name"],x["category"],price_str(x["price_cents"]),converted(x["price_cents"],rate),x["popularity"]) for x in rows]
+                hint = "Wskaźnik popularności: +1 za wyświetlenie szczegółów, +N za N kupionych sztuk."
             elif sec == "categories":
                 rows = self.backend.list_categories()
-                headers = ("ID", "Kategoria", "ID rodzica")
-                table_rows = [(x["id"],x["name"],x["parent_id"] or "—") for x in rows]
+                headers = ("ID", "Kategoria")
+                table_rows = [(short(x["id"]),x["name"]) for x in rows]
             elif sec == "cart":
                 uid = self.user["id"] if self.user else None
                 rows = self.backend.get_cart(uid) if uid else []
                 headers = ("ID produktu","Nazwa","Cena PLN","Sztuki","Suma PLN")
-                table_rows = [(x["product_id"],x["name"],price_str(x["price_cents"]),x["quantity"],price_str(x["quantity"]*x["price_cents"])) for x in rows]
+                table_rows = [(short(x["product_id"]),x["name"],price_str(x["price_cents"]),x["quantity"],price_str(x["quantity"]*x["price_cents"])) for x in rows]
                 hint = "Koszyk: " + (f"{price_str(sum(x['quantity']*x['price_cents'] for x in rows))} PLN  ·  złóż zamówienie poniżej" if uid else "zaloguj się, aby zobaczyć dane")
             elif sec == "orders":
                 rows = self.backend.list_orders(None if self._admin() else self.user["id"]) if self.user else []
-                headers = ("ID","Data","Klient","Status","Kwota PLN","Pozycji")
-                table_rows = [(x["id"],str(x["created_at"])[:19],x["customer"],x["status"],price_str(x["total_cents"]),len(x["lines"])) for x in rows]
+                headers = ("ID","Data","Klient","Kwota PLN","Pozycji")
+                table_rows = [(short(x["id"]),str(x["created_at"])[:19],x["customer"],price_str(x["total_cents"]),len(x["lines"])) for x in rows]
                 hint = "Historia zamówień zachowuje cenę z chwili zakupu. Szczegóły pokażą pozycje."
-            elif sec == "rates":
-                rows = rates
-                headers = ("Waluta", "Jednostek za 1 PLN")
-                table_rows = [(x["code"], x["per_pln"]) for x in rows]
-                hint = "Kursy są ustawiane ręcznie. Przykład: 1 PLN = 0.23 EUR."
             elif sec == "users":
                 rows = self.backend.list_users() if self._admin() else []
-                headers = ("ID", "E-mail", "Imię/nazwisko", "Rola", "Adres")
-                table_rows = [(x["id"],x["email"],x["full_name"],x["role"],x["address"]) for x in rows]
+                headers = ("ID", "Login", "Imię", "Nazwisko", "E-mail")
+                table_rows = [(short(x["id"]),x["login"],x["first_name"],x["last_name"],x["email"]) for x in rows]
                 hint = "Dostęp wyłącznie dla administratora."
             else:
                 rows = []
@@ -377,7 +356,7 @@ class EShopApp(App):
             if action == "refresh":
                 self.refresh_data()
             elif action == "seed":
-                self._confirm("Wczytać dane demonstracyjne?", "Dodane będą przykładowe produkty, waluty oraz konta.\n\nadmin@demo.local / Demo123!change\nklient@demo.local / Demo123!change\n\nOperacja nie czyści istniejących danych.", self._seed)
+                self._confirm("Wczytać dane demonstracyjne?", "Dodane będą przykładowe kategorie, produkty oraz konta.\n\nadmin / Demo123!change\nklient / Demo123!change\n\nOperacja nie czyści istniejących danych.", self._seed)
             elif action == "login":
                 self._login()
             elif action == "register":
@@ -406,63 +385,55 @@ class EShopApp(App):
         self.notify(seed_demo(self.backend), timeout=8)
 
     def _login(self):
-        fields = [("email","Adres e-mail","",False),("password","Hasło","",True)]
+        fields = [("login","Login","",False),("password","Hasło","",True)]
         def apply(d):
-            user = self.backend.get_user_by_email(validate_email(d["email"]))
+            user = self.backend.get_user_by_login(d["login"].strip().lower())
             require(user is not None and verify_password(d["password"],user["password_hash"]), "Niepoprawny login lub hasło.")
             self.user = user
-            self.notify(f"Zalogowano: {user['email']}")
+            self.notify(f"Zalogowano: {user['login']}")
         self._field_modal("Logowanie", fields, apply)
 
+    @staticmethod
+    def _person(d):
+        first, last = d["first_name"].strip(), d["last_name"].strip()
+        require(bool(first) and bool(last), "Podaj imię i nazwisko.")
+        return first, last, validate_email(d["email"])
+
     def _register_user(self):
-        fields = [("email","E-mail","",False),("name","Imię i nazwisko","",False),
-                  ("address","Adres dostawy (opcjonalnie)","",False),("password","Hasło (min. 8 znaków)","",True)]
+        fields = [("login","Login","",False),("first_name","Imię","",False),("last_name","Nazwisko","",False),
+                  ("email","E-mail","",False),("password","Hasło (min. 8 znaków)","",True)]
         def apply(d):
-            email = validate_email(d["email"])
-            require(bool(d["name"].strip()), "Podaj imię i nazwisko.")
-            self.backend.create_user(email,hash_password(d["password"]),d["name"].strip(),"klient",d["address"].strip())
-            self.user = self.backend.get_user_by_email(email)
+            login = validate_login(d["login"])
+            first, last, email = self._person(d)
+            self.backend.create_user(login,hash_password(d["password"]),first,last,email)
+            self.user = self.backend.get_user_by_login(login)
             self.notify("Konto utworzone i zalogowane.")
         self._field_modal("Rejestracja klienta", fields, apply)
+
+    def _person_fields(self, u):
+        return [("first_name","Imię",u["first_name"],False),("last_name","Nazwisko",u["last_name"],False),
+                ("email","E-mail",u["email"],False)]
 
     def _profile(self):
         uid = self._require_user()
         u = self.user
         def apply(d):
-            require(bool(d["name"].strip()), "Podaj imię i nazwisko.")
-            self.backend.update_user(uid,d["name"].strip(),d["address"].strip(),u["role"])
-            self.user = self.backend.get_user_by_email(u["email"])
+            self.backend.update_user(uid,*self._person(d))
+            self.user = self.backend.get_user_by_login(u["login"])
             self.notify("Dane profilu zaktualizowane.")
-        self._field_modal("Mój profil",[("name","Imię i nazwisko",u["full_name"],False),("address","Adres dostawy",u["address"],False)],apply)
-
-    @staticmethod
-    def _parent_id(text):
-        return positive_int(text,"ID kategorii nadrzędnej") if text.strip() else None
-
-    def _validate_parent(self, id, parent):
-        cats = {c["id"]:c["parent_id"] for c in self.backend.list_categories()}
-        p = parent
-        while p is not None:
-            require(p != id,"Hierarchia kategorii zawierałaby cykl.")
-            require(p in cats,"Kategoria nadrzędna nie istnieje.")
-            p = cats[p]
+        self._field_modal("Mój profil",self._person_fields(u),apply)
 
     def _category_form(self, initial=None):
         initial = initial or {}
         ident = initial.get("id")
-        fields = [("name","Nazwa kategorii",initial.get("name", ""),False),
-                  ("parent","ID kategorii nadrzędnej (opcjonalne)",str(initial.get("parent_id") or ""),False)]
+        fields = [("name","Nazwa kategorii",initial.get("name", ""),False)]
         def apply(d):
             name = d["name"].strip()
             require(bool(name),"Nazwa nie może być pusta.")
-            parent = self._parent_id(d["parent"])
             if ident:
-                self._validate_parent(ident,parent)
-                self.backend.update_category(ident,name,parent)
+                self.backend.update_category(ident,name)
             else:
-                if parent:
-                    self._validate_parent(-1,parent)
-                self.backend.add_category(name,parent)
+                self.backend.add_category(name)
         self._field_modal("Edytuj kategorię" if ident else "Nowa kategoria",fields,apply)
 
     def _product_form(self, initial=None):
@@ -470,50 +441,23 @@ class EShopApp(App):
         ident = initial.get("id")
         cats = self.backend.list_categories()
         require(cats,"Najpierw utwórz kategorię.")
-        hint = "Dostępne kategorie: " + ", ".join(f"{x['id']}={x['name']}" for x in cats)
+        by_name = {c["name"].lower(): c["id"] for c in cats}
+        hint = "Dostępne kategorie: " + ", ".join(x["name"] for x in cats)
         fields = [("name","Nazwa produktu",initial.get("name", ""),False),
-                  ("category_id","ID kategorii",str(initial.get("category_id") or cats[0]["id"]),False),
+                  ("category","Kategoria (nazwa)",initial.get("category") or cats[0]["name"],False),
                   ("description","Opis",initial.get("description", ""),False),
                   ("price","Cena PLN",price_str(initial["price_cents"]) if ident else "0.00",False)]
         def apply(d):
             name = d["name"].strip()
             require(bool(name),"Nazwa jest wymagana.")
-            cat = positive_int(d["category_id"],"ID kategorii")
+            cat = by_name.get(d["category"].strip().lower())
+            require(cat is not None,"Nie ma takiej kategorii.")
             price = cents(d["price"])
             if ident:
                 self.backend.update_product(ident,name,cat,d["description"],price)
             else:
                 self.backend.add_product(name,cat,d["description"],price)
         self._field_modal("Edytuj produkt" if ident else "Nowy produkt",fields,apply,hint)
-
-    @staticmethod
-    def _validated_rate(code, rate_text):
-        code = code.strip().upper()
-        require(bool(re.fullmatch(r"[A-Z]{3}",code)),"Kod waluty musi zawierać trzy litery.")
-        try:
-            rate = Decimal(rate_text.replace(",","."))
-            require(rate.is_finite() and rate > 0,"Kurs musi być dodatni i skończony.")
-            require(rate.as_tuple().exponent >= -10,"Maksymalnie 10 miejsc po przecinku.")
-        except (InvalidOperation,ValueError) as exc:
-            if isinstance(exc,ShopError):
-                raise
-            raise ShopError("Niepoprawny kurs.") from exc
-        if code == "PLN":
-            require(rate == 1,"Kurs PLN do PLN musi wynosić 1.")
-        return code, str(rate)
-
-    def _rate_form(self, initial=None):
-        initial = initial or {}
-        old = initial.get("code")
-        fields = [("code","Kod waluty (np. EUR)",old or "",False),
-                  ("rate","Jednostek waluty za 1 PLN",str(initial.get("per_pln","1")),False)]
-        def apply(d):
-            code, value = self._validated_rate(d["code"],d["rate"])
-            if old and old != code:
-                require(old != "PLN","Nie można zmienić kodu PLN.")
-                self.backend.delete_rate(old)
-            self.backend.save_rate(code,value)
-        self._field_modal("Edytuj kurs" if old else "Nowy kurs",fields,apply)
 
     def _add(self):
         self._require_admin()
@@ -522,8 +466,6 @@ class EShopApp(App):
             self._product_form()
         elif section == "categories":
             self._category_form()
-        elif section == "rates":
-            self._rate_form()
 
     def _edit(self):
         section = self._section()
@@ -539,25 +481,12 @@ class EShopApp(App):
             self._product_form(row)
         elif section == "categories":
             self._category_form(row)
-        elif section == "rates":
-            self._rate_form(row)
-        elif section == "orders":
-            def apply(d):
-                status = d["status"].strip().lower()
-                require(status in STATUSES, "Statusy: " + ", ".join(STATUSES))
-                self.backend.set_order_status(row["id"],status)
-            self._field_modal("Status zamówienia",[("status","Status",row["status"],False)],apply,"Możliwe: "+", ".join(STATUSES))
         elif section == "users":
             def apply(d):
-                role = d["role"].strip().lower()
-                require(role in ROLES,"Rola: klient albo admin.")
-                require(not (self.user["id"] == row["id"] and role != "admin"),"Nie można odebrać sobie uprawnień administratora.")
-                require(bool(d["name"].strip()), "Imię i nazwisko są wymagane.")
-                self.backend.update_user(row["id"],d["name"].strip(),d["address"].strip(),role)
+                self.backend.update_user(row["id"],*self._person(d))
                 if self.user["id"] == row["id"]:
-                    self.user = self.backend.get_user_by_email(self.user["email"])
-            self._field_modal("Edytuj użytkownika",[("name","Imię i nazwisko",row["full_name"],False),
-                    ("address","Adres",row["address"],False),("role","Rola (klient/admin)",row["role"],False)],apply)
+                    self.user = self.backend.get_user_by_login(self.user["login"])
+            self._field_modal(f"Edytuj klienta {row['login']}",self._person_fields(row),apply)
 
     def _delete(self):
         section, row = self._section(), self._selected()
@@ -567,25 +496,23 @@ class EShopApp(App):
             return
         self._require_admin()
         if section == "products":
-            self._confirm("Dezaktywacja produktu",f"Produkt «{row['name']}» będzie nieaktywny. Historia zamówień pozostanie.",lambda:self.backend.delete_product(row["id"]))
+            self._confirm("Usuń produkt",f"Usunąć produkt «{row['name']}»? Zostanie też usunięty z koszyków. Produktu występującego w zamówieniach nie można usunąć.",lambda:self.backend.delete_product(row["id"]))
         elif section == "categories":
             self._confirm("Usuń kategorię",f"Usunąć kategorię «{row['name']}»?",lambda:self.backend.delete_category(row["id"]))
-        elif section == "rates":
-            self._confirm("Usuń kurs",f"Usunąć kurs {row['code']}?",lambda:self.backend.delete_rate(row["code"]))
 
     def _details(self):
         section, row = self._section(), self._selected()
         if section in ("products","popular"):
             self.backend.record_view(row["id"])
             text = (f"Produkt: {row['name']}\nID: {row['id']}\nKategoria: {row['category']}\n"
-                    f"Cena: {price_str(row['price_cents'])} PLN\nWyświetlenia: {row['views'] + 1}\n"
-                    f"Sprzedane sztuki: {row['purchases']}\n\nOpis:\n{row['description']}")
+                    f"Cena: {price_str(row['price_cents'])} PLN\nWskaźnik popularności: {row['popularity'] + 1}\n\n"
+                    f"Opis:\n{row['description']}")
             self.push_screen(MessageDialog("Szczegóły produktu",text))
             self.refresh_data()
         elif section == "orders":
             lines = [f"{x['name']} · {x['quantity']} × {price_str(x['unit_price_cents'])} PLN = {price_str(x['quantity']*x['unit_price_cents'])} PLN" for x in row["lines"]]
             text = (f"Zamówienie nr {row['id']}\nKlient: {row['customer']}\nData: {str(row['created_at'])[:19]}\n"
-                    f"Status: {row['status']}\n\n" + "\n".join(lines) + f"\n\nŁĄCZNIE: {price_str(row['total_cents'])} PLN")
+                    "\n" + "\n".join(lines) + f"\n\nŁĄCZNIE: {price_str(row['total_cents'])} PLN")
             self.push_screen(MessageDialog("Szczegóły zamówienia",text))
 
     def _cart_add(self):

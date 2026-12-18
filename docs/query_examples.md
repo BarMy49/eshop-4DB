@@ -2,52 +2,52 @@
 
 ## Relacyjna — SQLite
 
-Ranking produktów na podstawie ilości zamówionych sztuk:
+Ranking popularności produktów z liczbą sprzedanych sztuk:
 
 ```sql
-SELECT p.id, p.name, COALESCE(SUM(oi.quantity), 0) AS units_sold
-FROM products p
-LEFT JOIN order_items oi ON oi.product_id = p.id
-WHERE p.active = 1
-GROUP BY p.id, p.name
-ORDER BY units_sold DESC;
+SELECT p.nazwa, p.wskaznik_popularnosci, COALESCE(SUM(pz.ilosc), 0) AS sprzedane
+FROM produkt p
+LEFT JOIN pozycja_zamowienia pz ON pz.id_produktu = p.id_produktu
+GROUP BY p.id_produktu, p.nazwa, p.wskaznik_popularnosci
+ORDER BY p.wskaznik_popularnosci DESC;
 ```
 
-Zamówienie ze szczegółami i historyczną ceną:
+Zamówienie ze szczegółami i ceną z chwili zakupu:
 
 ```sql
-SELECT o.id, u.email, oi.name_snapshot, oi.quantity,
-       oi.unit_price_cents, oi.quantity * oi.unit_price_cents AS line_total_cents
-FROM orders o
-JOIN users u ON u.id = o.user_id
-JOIN order_items oi ON oi.order_id = o.id
-WHERE o.id = 1;
+SELECT z.id_zamowienia, k.login, p.nazwa, pz.ilosc, pz.cena_w_momencie_zakupu,
+       pz.ilosc * pz.cena_w_momencie_zakupu AS wartosc
+FROM zamowienie z
+JOIN klient k ON k.id_klienta = z.id_klienta
+JOIN pozycja_zamowienia pz ON pz.id_zamowienia = z.id_zamowienia
+JOIN produkt p ON p.id_produktu = pz.id_produktu
+ORDER BY z.data_zlozenia DESC;
 ```
 
 ## Relacyjno-obiektowa — PostgreSQL
 
-Odczyt pola typu złożonego:
+Rozwinięcie NESTED TABLE pozycji zamówienia i metoda `oblicz_wartosc`:
 
 ```sql
-SELECT email, (contact).full_name, (contact).shipping_address
-FROM eshop.users;
+SELECT z.id_zamowienia, pr.nazwa, (p).ilosc, (p).cena_w_momencie_zakupu,
+       eshop.oblicz_wartosc(p) AS wartosc
+FROM eshop.zamowienie z
+CROSS JOIN LATERAL unnest(z.pozycje) AS p
+JOIN eshop.produkt pr ON pr.id_produktu = (p).produkt;   -- dereferencja REF Produkt_T
 ```
 
-Przetworzenie kolekcji pozycji zamówienia bez tabeli pośredniej:
+Wartość koszyka liczona metodą typu `koszyk_t` (tabela typowana — wiersz jest instancją typu):
 
 ```sql
-SELECT o.id, (item).name AS product,
-       (item).quantity,
-       eshop.order_line_total(item) AS line_total_cents
-FROM eshop.orders AS o
-CROSS JOIN LATERAL unnest(o.lines) AS item;
+SELECT k.login, eshop.oblicz_wartosc(ko) AS wartosc_koszyka
+FROM eshop.koszyk ko JOIN eshop.klient k ON k.id_klienta = ko.klient;
 ```
 
-Metoda/funkcja na typie złożonym:
+Kontrola sumy zamówienia metodą `oblicz_sume`:
 
 ```sql
-SELECT id, name, eshop.money_convert(price, 0.23) AS price_eur
-FROM eshop.products WHERE active;
+SELECT id_zamowienia, laczna_kwota, eshop.oblicz_sume(pozycje) AS przeliczona
+FROM eshop.zamowienie;
 ```
 
 ## Obiektowa — ZODB / Python
@@ -55,34 +55,38 @@ FROM eshop.products WHERE active;
 Wewnątrz działającego adaptera ZODB (bez SQL i joinów):
 
 ```python
-for user in store.root["users"].values():
-    for order in user.orders:
-        print(user.email, order.id, order.total_cents)
-        for line in order.lines:
-            print(line.product.category.name, line.name, line.quantity)
+for klient in store.root["klienci"].values():
+    for zamowienie in klient.zamowienia:
+        print(klient.login, zamowienie.data_zlozenia, zamowienie.oblicz_sume())
+        for poz in zamowienie.pozycje:
+            print("  ", poz.produkt.kategoria.nazwa_kategorii, poz.produkt.nazwa, poz.ilosc, poz.oblicz_wartosc())
 ```
 
-Tutaj `user.orders`, `line.product` i `product.category` są bezpośrednimi referencjami na obiekty trwałe.
+`klient.zamowienia`, `poz.produkt` i `produkt.kategoria` to bezpośrednie referencje na obiekty trwałe.
 
 ## NoSQL — MongoDB / mongosh
 
-Zamówienia użytkownika ze zagnieżdżonymi pozycjami:
+Zamówienia klienta z zagnieżdżonymi pozycjami:
 
 ```javascript
-db.orders.find({ user_id: 2 }, { _id: 1, status: 1, lines: 1 });
+const k = db.klienci.findOne({ login: "klient" });
+db.zamowienia.find({ klientId: k._id }, { dataZlozenia: 1, lacznaKwota: 1, pozycje: 1 });
 ```
 
 Ranking popularności produktów:
 
 ```javascript
-db.products.find({active: true}, {name: 1, purchases: 1, views: 1})
-           .sort({purchases: -1, views: -1});
+db.produkty.find({}, { nazwa: 1, wskaznikPopularnosci: 1 }).sort({ wskaznikPopularnosci: -1 });
 ```
 
-Produkty z danej kategorii:
+Liczba sprzedanych sztuk (agregacja po zagnieżdżonych pozycjach):
 
 ```javascript
-db.products.find({category_id: 1, active: true});
+db.zamowienia.aggregate([
+  { $unwind: "$pozycje" },
+  { $group: { _id: "$pozycje.nazwaProduktu", sprzedane: { $sum: "$pozycje.ilosc" } } },
+  { $sort: { sprzedane: -1 } }
+]);
 ```
 
-**Uwaga:** `mongosh` w kontenerze musi być uwierzytelniony; numer `_id` zależy od kolejności dodania rekordów. Wariant NoSQL aplikacji korzysta z PyMongo, a nie wywołuje tych komend bezpośrednio.
+**Uwaga:** `mongosh` w kontenerze musi być uwierzytelniony. Wariant NoSQL aplikacji korzysta z PyMongo, a nie wywołuje tych komend bezpośrednio.

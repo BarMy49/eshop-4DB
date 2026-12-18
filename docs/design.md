@@ -1,295 +1,277 @@
 # Dokumentacja projektowa — sklep internetowy, 4 modele baz danych
 
-## 1. Założenia i wspólny model dziedziny
+## 1. Wspólny model dziedziny
 
-**Dziedzina:** sklep internetowy pozwalający zarządzać katalogiem, rejestrować klientów, dodawać produkty do koszyka i tworzyć zamówienia. Każdy wariant implementuje ten sam zestaw przypadków użycia, lecz inny model trwałości.
+Wszystkie cztery warianty implementują ten sam model z diagramów projektu — **siedem klas / encji**:
 
-**Aktorzy:** gość (przeglądanie katalogu), klient (konto, koszyk, zamówienia), administrator (produkty, kategorie, kursy, role, statusy).
+| Encja | Atrybuty |
+|---|---|
+| Klient | ID_Klienta, Login, Haslo_Hash, Imie, Nazwisko, Email |
+| Kategoria | ID_Kategorii, Nazwa_Kategorii |
+| Produkt | ID_Produktu, Kategoria (→ Kategoria), Nazwa, Opis, Cena_PLN, Wskaznik_Popularnosci |
+| Koszyk | ID_Koszyka, Klient (→ Klient), Pozycje |
+| Pozycja koszyka | Produkt (→ Produkt), Ilosc |
+| Zamowienie | ID_Zamowienia, Klient (→ Klient), Data_Zlozenia, Laczna_Kwota, Pozycje |
+| Pozycja zamówienia | Produkt (→ Produkt), Ilosc, Cena_W_Momencie_Zakupu |
 
-**Encje logiczne:** klient/użytkownik, kategoria, produkt, koszyk i pozycja koszyka, zamówienie i pozycja zamówienia, kurs waluty.
+**Liczności:** Klient 1 — 0..* Zamowienie, Klient 1 — 0..* Koszyk, Kategoria 1 — 0..* Produkt, Zamowienie 1 ◆ 0..* Pozycja zamówienia, Koszyk 1 ◆ 0..* Pozycja koszyka, każda pozycja 0..* — 1 Produkt.
 
 **Zasady biznesowe:**
 
-- Cena bazowa w PLN; w bazie przechowywana jest jako liczba **groszy**, dzięki czemu nie powstają błędy arytmetyki zmiennoprzecinkowej.
-- Cena i nazwa kupowanego produktu zostają skopiowane do pozycji zamówienia (historia zachowana po zmianie produktu).
-- Produkt „usunięty” staje się nieaktywny; stare zamówienia pozostają.
-- Klient widzi swoje koszyki i zamówienia, administrator może widzieć i modyfikować całość (reguła egzekwowana przez TUI).
-- Kurs `per_pln` oznacza liczbę jednostek waluty docelowej za **1 PLN**.
-- Popularność: `purchases` = liczba sprzedanych sztuk, w drugiej kolejności `views` = liczba wyświetleń szczegółów.
-- Kategorie mogą mieć kategorię nadrzędną, ale nie cykl.
+- Identyfikatory to UUID (w MongoDB `ObjectId`). Ceny w PLN z dwoma miejscami po przecinku (`NUMBER(10,2)` / `NUMERIC(10,2)` / `Decimal` / `Decimal128`).
+- `Cena_W_Momencie_Zakupu` kopiuje cenę produktu przy składaniu zamówienia — późniejsza zmiana ceny nie zmienia historii.
+- `Laczna_Kwota` = suma `Ilosc × Cena_W_Momencie_Zakupu` (metoda `obliczSume`).
+- `Wskaznik_Popularnosci`: +1 za każde wyświetlenie szczegółów produktu, +N za N sprzedanych sztuk.
+- Klient może mieć wiele koszyków (0..*); aplikacja używa pierwszego, tworząc go przy pierwszym dodaniu produktu. Po złożeniu zamówienia pozycje koszyka są czyszczone.
+- Produktu występującego w zamówieniu nie można usunąć (pozycja zamówienia wskazuje produkt). Usunięcie produktu usuwa go z koszyków.
+- Kategorii z produktami nie można usunąć.
+- Schematy nie mają roli użytkownika ani kursów walut. Administratora wskazuje konfiguracja (`ESHOP_ADMINS`, domyślnie login `admin`), a kursy walut do podglądu cen są stałą aplikacji (`eshop/core.py: RATES`).
 
-## 2. Projekt relacyjnej bazy danych — SQLite
+## 2. Relacyjna baza danych — SQLite
 
-### Model koncepcyjny / relacyjny
+Model relacyjny odpowiada diagramowi relacyjno-obiektowemu: REF zamienia się w klucz obcy, a NESTED TABLE w osobną tabelę pozycji.
 
 ```mermaid
 erDiagram
-    USERS ||--o{ CART_ITEMS : posiada
-    USERS ||--o{ ORDERS : sklada
-    CATEGORIES ||--o{ PRODUCTS : obejmuje
-    CATEGORIES o|--o{ CATEGORIES : nadrzedna
-    PRODUCTS ||--o{ CART_ITEMS : w_koszyku
-    ORDERS ||--|{ ORDER_ITEMS : zawiera
-    PRODUCTS ||--o{ ORDER_ITEMS : historyczny_produkt
+    KLIENT ||--o{ ZAMOWIENIE : sklada
+    KLIENT ||--o{ KOSZYK : posiada
+    KATEGORIA ||--o{ PRODUKT : zawiera
+    ZAMOWIENIE ||--o{ POZYCJA_ZAMOWIENIA : zawiera
+    KOSZYK ||--o{ POZYCJA_KOSZYKA : zawiera
+    PRODUKT ||--o{ POZYCJA_ZAMOWIENIA : referencja
+    PRODUKT ||--o{ POZYCJA_KOSZYKA : referencja
 
-    USERS {
-        int id PK
-        string email UK
-        string password_hash
-        string full_name
-        string role
-        string address
+    KLIENT {
+        text id_klienta PK
+        text login UK
+        text haslo_hash
+        text imie
+        text nazwisko
+        text email UK
     }
-    CATEGORIES {
-        int id PK
-        string name UK
-        int parent_id FK
+    KATEGORIA {
+        text id_kategorii PK
+        text nazwa_kategorii UK
     }
-    PRODUCTS {
-        int id PK
-        int category_id FK
-        string name
-        int price_cents
-        int views
-        int purchases
-        bool active
+    PRODUKT {
+        text id_produktu PK
+        text id_kategorii FK
+        text nazwa
+        text opis
+        numeric cena_pln
+        int wskaznik_popularnosci
     }
-    CART_ITEMS {
-        int user_id PK,FK
-        int product_id PK,FK
-        int quantity
+    KOSZYK {
+        text id_koszyka PK
+        text id_klienta FK
     }
-    ORDERS {
-        int id PK
-        int user_id FK
-        datetime created_at
-        string status
-        int total_cents
+    POZYCJA_KOSZYKA {
+        text id_koszyka PK,FK
+        text id_produktu PK,FK
+        int ilosc
     }
-    ORDER_ITEMS {
-        int id PK
-        int order_id FK
-        int product_id FK
-        string name_snapshot
-        int quantity
-        int unit_price_cents
+    ZAMOWIENIE {
+        text id_zamowienia PK
+        text id_klienta FK
+        text data_zlozenia
+        numeric laczna_kwota
+    }
+    POZYCJA_ZAMOWIENIA {
+        text id_zamowienia PK,FK
+        text id_produktu PK,FK
+        int ilosc
+        numeric cena_w_momencie_zakupu
     }
 ```
 
-Dodatkowo tabela `exchange_rates(code PK, per_pln)`.
-
-### Reguły integralności i fizyczna implementacja
-
-- Klucze główne `id` w tabelach nadrzędnych, FK w podrzędnych.
-- Koszyk realizuje relację wiele-do-wielu użytkownik–produkt przez tabelę `cart_items` z kluczem `(user_id, product_id)`.
-- Zamówienie i pozycje zamówienia rozdzielone na `orders` i `order_items` — bez powtarzających się grup i z jednoznaczną relacją 1:N.
-- Indeksy wspierają `category_id` i `user_id`. Check ogranicza ceny, liczebności, stany i role.
-- `checkout` jest transakcją `BEGIN IMMEDIATE` — atomowy zapis zamówienia, migawki cen, aktualizacja popularności i wyczyszczenie koszyka.
-- Widok `product_popularity` eksponuje ranking.
+- 7 tabel, klucze główne UUID, klucze obce z `ON DELETE RESTRICT/CASCADE`, `CHECK` na kwotach i ilościach, indeksy na kluczach obcych.
+- Pozycje mają klucz złożony `(id_koszyka, id_produktu)` / `(id_zamowienia, id_produktu)`.
+- `checkout` to jedna transakcja `BEGIN IMMEDIATE`: zamówienie, pozycje, wskaźnik popularności, wyczyszczenie koszyka.
 
 **DDL:** `eshop/schemas/01_relational_sqlite.sql`.
 
-## 3. Projekt relacyjno-obiektowej bazy danych — PostgreSQL
+## 3. Relacyjno-obiektowa baza danych — PostgreSQL
 
-### Model danych
+Diagram używa notacji Oracle (`REF`, `NESTED TABLE`, `VARCHAR2`). W PostgreSQL odpowiedniki to:
+
+| Diagram | PostgreSQL |
+|---|---|
+| `Klient_T`, `Produkt_T`, … (typ obiektowy) | `CREATE TYPE eshop.klient_t AS (...)` |
+| tabela obiektów | `CREATE TABLE eshop.klient OF eshop.klient_t` (tabela typowana) |
+| `REF Klient_T` | kolumna `uuid` z identyfikatorem obiektu + `FOREIGN KEY` do tabeli obiektów |
+| `Pozycje_Zamowienia_Tab` (NESTED TABLE) | `CREATE DOMAIN eshop.pozycje_zamowienia_tab AS eshop.pozycja_zamowienia_t[]` |
+| REF w pozycjach zagnieżdżonych | trigger `sprawdz_ref_produktow` (tablic nie obejmuje FK) |
+| metody `obliczWartosc`, `obliczSume` | funkcje `eshop.oblicz_wartosc(...)`, `eshop.oblicz_sume(...)` |
+| `VARCHAR2` / `NUMBER(10,2)` / `TIMESTAMP` | `varchar` / `numeric(10,2)` / `timestamp` |
 
 ```mermaid
 classDiagram
-    class contact_t {
-        full_name: text
-        shipping_address: text
+    class klient_t {
+        id_klienta: uuid
+        login, haslo_hash, imie, nazwisko, email: varchar
     }
-    class money_t {
-        cents: bigint
-        currency: char3
+    class kategoria_t {
+        id_kategorii: uuid
+        nazwa_kategorii: varchar
     }
-    class cart_line_t {
-        product_id: bigint
-        quantity: integer
+    class produkt_t {
+        id_produktu: uuid
+        kategoria: REF kategoria_t
+        nazwa: varchar
+        opis: text
+        cena_pln: numeric(10,2)
+        wskaznik_popularnosci: integer
     }
-    class order_line_t {
-        product_id: bigint
-        name: text
-        quantity: integer
-        unit_price_cents: bigint
+    class koszyk_t {
+        id_koszyka: uuid
+        klient: REF klient_t
+        pozycje: pozycje_koszyka_tab
     }
-    class users {
-        id: bigint
-        email: text
-        role: text
-        contact: contact_t
+    class zamowienie_t {
+        id_zamowienia: uuid
+        klient: REF klient_t
+        data_zlozenia: timestamp
+        laczna_kwota: numeric(10,2)
+        pozycje: pozycje_zamowienia_tab
     }
-    class products {
-        id: bigint
-        category_id: bigint
-        price: money_t
+    class pozycja_koszyka_t {
+        produkt: REF produkt_t
+        ilosc: integer
     }
-    class carts {
-        user_id: bigint
-        items: cart_line_t array
+    class pozycja_zamowienia_t {
+        produkt: REF produkt_t
+        ilosc: integer
+        cena_w_momencie_zakupu: numeric(10,2)
     }
-    class orders {
-        id: bigint
-        user_id: bigint
-        lines: order_line_t array
-        total_cents: bigint
-    }
-    users *-- contact_t
-    products *-- money_t
-    carts *-- "0..*" cart_line_t
-    orders *-- "1..*" order_line_t
+    klient_t "1" <-- "0..*" zamowienie_t : REF
+    klient_t "1" <-- "0..*" koszyk_t : REF
+    kategoria_t "1" <-- "0..*" produkt_t : REF
+    zamowienie_t "1" *-- "0..*" pozycja_zamowienia_t : NESTED TABLE
+    koszyk_t "1" *-- "0..*" pozycja_koszyka_t : NESTED TABLE
+    produkt_t "1" <-- "0..*" pozycja_zamowienia_t : REF
+    produkt_t "1" <-- "0..*" pozycja_koszyka_t : REF
 ```
 
-### Elementy obiektowo-relacyjne
-
-- `CREATE TYPE ... AS (...)` definiuje **złożone typy użytkownika** w PostgreSQL: `contact_t`, `money_t`, `cart_line_t`, `order_line_t`.
-- Pola `users.contact` i `products.price` mają typ złożony. Elementami zagnieżdżonej tablicy `carts.items` są wartości typu `cart_line_t`, a `orders.lines` wartości typu `order_line_t`.
-- Funkcje `money_to_grosze(money_t)`, `money_convert(money_t, numeric)` i `order_line_total(order_line_t)` operują na typach użytkownika.
-- Zachowano klucze obce `users`, `categories`, `products` i własności relacyjne tam, gdzie jest to naturalne.
-- Operacje kasowania elementów koszyka wykorzystują `unnest`, a wstawianie grup `jsonb_to_recordset` konwertowane do tablic kompozytów.
-- Checkout jest wykonywany transakcyjnie przez PostgreSQL.
+- 5 tabel obiektów (`klient`, `kategoria`, `produkt`, `koszyk`, `zamowienie`); pozycje istnieją wyłącznie wewnątrz rodzica.
+- `checkout` buduje tablicę `pozycja_zamowienia_t` w SQL z koszyka, liczy `laczna_kwota` funkcją `oblicz_sume` i działa w jednej transakcji.
 
 **DDL:** `eshop/schemas/02_object_relational_postgres.sql`.
 
-**Różnica względem zwykłej relacyjnej:** koszyk i pozycje zamówienia nie są osobnymi tabelami pozycji, tylko tablicami typów złożonych, dodatkowo pola kontaktowe i ceny są wartościami złożonymi. To realne rozszerzenia PostgreSQL, nie imitacja obiektowości na poziomie aplikacji.
+## 4. Obiektowa baza danych — ZODB
 
-## 4. Projekt obiektowej bazy danych — ZODB
-
-### Model klas i referencji
+Klasy Pythona dziedziczące po `persistent.Persistent`, 1:1 z diagramem obiektowym.
 
 ```mermaid
 classDiagram
-    class User {
-        +id
-        +email
-        +full_name
-        +role
-        +cart: PersistentMapping
-        +orders: PersistentList
+    class Klient {
+        id_klienta: UUID
+        login, haslo_hash, imie, nazwisko, email: str
+        koszyki: List~Koszyk~
+        zamowienia: List~Zamowienie~
     }
-    class Category {
-        +id
-        +name
-        +parent: Category
+    class Kategoria {
+        id_kategorii: UUID
+        nazwa_kategorii: str
+        produkty: List~Produkt~
     }
-    class Product {
-        +id
-        +name
-        +category: Category
-        +price_cents
-        +views
-        +purchases
+    class Produkt {
+        id_produktu: UUID
+        kategoria: Kategoria
+        nazwa, opis: str
+        cena_pln: Decimal
+        wskaznik_popularnosci: int
     }
-    class CartEntry {
-        +product: Product
-        +quantity
+    class Koszyk {
+        id_koszyka: UUID
+        klient: Klient
+        pozycje: List~PozycjaKoszyka~
+        dodaj_produkt(p, ilosc)
+        usun_produkt(p)
+        oblicz_wartosc() Decimal
     }
-    class Order {
-        +id
-        +user: User
-        +lines: PersistentList
-        +status
-        +total_cents
+    class Zamowienie {
+        id_zamowienia: UUID
+        klient: Klient
+        data_zlozenia: datetime
+        laczna_kwota: Decimal
+        pozycje: List~PozycjaZamowienia~
+        oblicz_sume() Decimal
     }
-    class OrderLine {
-        +product: Product
-        +name
-        +quantity
-        +unit_price_cents
+    class PozycjaKoszyka {
+        produkt: Produkt
+        ilosc: int
+        oblicz_wartosc() Decimal
     }
-    User "1" *-- "0..*" CartEntry : cart
-    User "1" -- "0..*" Order : orders
-    Order "1" *-- "1..*" OrderLine : lines
-    Product "*" --> "1" Category : category
-    CartEntry "*" --> "1" Product : product
-    OrderLine "*" --> "1" Product : product
-    Category "0..*" --> "0..1" Category : parent
+    class PozycjaZamowienia {
+        produkt: Produkt
+        ilosc: int
+        cena_w_momencie_zakupu: Decimal
+        oblicz_wartosc() Decimal
+    }
+    Klient "1" -- "0..*" Zamowienie : sklada
+    Klient "1" -- "0..*" Koszyk : posiada
+    Kategoria "1" -- "0..*" Produkt : zawiera
+    Zamowienie "1" *-- "0..*" PozycjaZamowienia : zawiera
+    Koszyk "1" *-- "0..*" PozycjaKoszyka : zawiera
+    PozycjaZamowienia "0..*" --> "1" Produkt : referencja
+    PozycjaKoszyka "0..*" --> "1" Produkt : referencja
 ```
 
-### Elementy obiektowe
+- Powiązania to bezpośrednie referencje obiektowe w obu kierunkach (`Klient.zamowienia` ↔ `Zamowienie.klient`, `Kategoria.produkty` ↔ `Produkt.kategoria`).
+- Korzeń bazy ma trzy indeksy `OOBTree` (`klienci`, `kategorie`, `produkty`, klucz = UUID). Koszyki i zamówienia osiąga się wyłącznie przez graf obiektów klienta.
+- Logika jest w metodach klas (`Koszyk.dodaj_produkt`, `Zamowienie.oblicz_sume`, …); `transaction.commit()` utrwala zmieniony graf.
 
-- Każda klasa dziedziczy po `persistent.Persistent`. Są to **rzeczywiście utrwalane obiekty** o własnej tożsamości (OID w ZODB).
-- `Product.category` trzyma referencję do obiektu `Category`; `CartEntry.product` referencję do `Product`; `Order.user` referencję do `User`.
-- Koszyki i pozycje zamówień są trwałymi kolekcjami `PersistentMapping` i `PersistentList`.
-- `OOBTree` przechowuje indeksy obiektów według ID i kursy walut. Nie ma tabel, SQL, joinów ani ORM.
-- `transaction.commit()` zapisuje zmieniony graf obiektów; bazę utrwala lokalny `FileStorage` (`data/object.fs`).
-- Migawka ceny w `OrderLine.unit_price_cents` nie zależy od aktualnego stanu obiektu `Product`.
+**Implementacja:** `eshop/backends/zodb_db.py`.
 
-**Implementacja modelu i operacji:** `eshop/backends/zodb_db.py`.
+## 5. Baza NoSQL — MongoDB
 
-## 5. Projekt NoSQL — MongoDB
+Pięć kolekcji zgodnie z diagramem NoSQL:
 
-### Model kolekcji i dokumentów
-
-```mermaid
-flowchart TB
-    A[(users)] --> B[(carts)]
-    A --> C[(orders)]
-    D[(categories)] --> E[(products)]
-    E -. "reference product_id" .-> B
-    E -. "snapshot / product_id" .-> C
-    B --> F[items embedded array]
-    C --> G[lines embedded array]
-    H[(rates)]
-```
-
-**Kolekcje:**
-
-| Kolekcja | Klucz | Struktura / indeks |
+| Kolekcja | Pola | Indeksy |
 |---|---|---|
-| `users` | `_id` (int) | email (unikalny), password_hash, full_name, role, address |
-| `categories` | `_id` (int) | name (unikalny), parent_id (referencja) |
-| `products` | `_id` (int) | category_id (indeks), name, description, price_cents, views, purchases, active |
-| `carts` | `_id` = user_id | `items[]` z `product_id`, `quantity` — zagnieżdżony dokument |
-| `orders` | `_id` (int) | user_id (indeks), status, total_cents, `lines[]` (migawki) |
-| `rates` | `_id` auto | code (unikalny), per_pln |
-| `counters` | `_id` = nazwa kolekcji | seq — generowanie identyfikatorów |
+| `klienci` | `_id: ObjectId`, `login`, `hasloHash`, `imie`, `nazwisko`, `email` | `login` (unikalny), `email` (unikalny) |
+| `kategorie` | `_id: ObjectId`, `nazwaKategorii` | `nazwaKategorii` (unikalny) |
+| `produkty` | `_id`, `kategoriaId: ObjectId`, `nazwa`, `opis`, `cenaPLN: Decimal128`, `wskaznikPopularnosci: Int32` | `kategoriaId` |
+| `koszyki` | `_id`, `klientId: ObjectId`, `pozycje: [PozycjaKoszyka]` | `klientId` |
+| `zamowienia` | `_id`, `klientId`, `dataZlozenia: Date`, `lacznaKwota: Decimal128`, `pozycje: [PozycjaZamowienia]` | `klientId` |
 
-Przykładowy dokument `orders`:
+`PozycjaKoszyka = {produktId, ilosc}`, `PozycjaZamowienia = {produktId, nazwaProduktu, ilosc, cenaWMomencieZakupu}` — dokumenty zagnieżdżone (kompozycja na diagramie). Pozostałe powiązania to referencje `ObjectId`.
+
+Przykładowy dokument `zamowienia`:
 
 ```json
 {
-  "_id": 18,
-  "user_id": 3,
-  "created_at": "2026-11-06T14:00:00+00:00",
-  "status": "nowe",
-  "total_cents": 898,
-  "lines": [
-    { "product_id": 1, "name": "Mleko 2% 1 l", "quantity": 2, "unit_price_cents": 449 }
+  "_id": ObjectId("665f..."),
+  "klientId": ObjectId("665e..."),
+  "dataZlozenia": ISODate("2026-12-18T19:00:00Z"),
+  "lacznaKwota": NumberDecimal("8.98"),
+  "pozycje": [
+    { "produktId": ObjectId("665d..."), "nazwaProduktu": "Mleko 2% 1 l", "ilosc": 2, "cenaWMomencieZakupu": NumberDecimal("4.49") }
   ]
 }
 ```
 
-### Uzasadnienie modelu
+- `nazwaProduktu` jest migawką — historia zamówienia nie wymaga odczytu produktu.
+- MongoDB działa w trybie standalone, więc checkout nie jest transakcją wielodokumentową (`docs/limitations.md`).
 
-- Koszyk jest jednym dokumentem użytkownika; pozycje są zagnieżdżone, bo są zwykle pobierane razem.
-- Zamówienie jest dokumentem z własną niezmienną migawką pozycji — do odczytu historii nie potrzeba joinów.
-- Produkty i kategorie pozostają osobnymi dokumentami, bo mogą być współdzielone i niezależnie zarządzane.
-- Liczniki ID generowane przez atomowe `$inc` na kolekcji `counters`.
-- Indeksy na `email`, `name`, `category_id`, `user_id`.
-
-**Implementacja:** `eshop/backends/mongo_db.py`. Do demonstracji MongoDB działa w trybie standalone, dlatego checkout nie jest wielodokumentową transakcją ACID. Wdrożenie produkcyjne wymaga konfiguracji replica set (zobacz `docs/limitations.md`).
+**Implementacja:** `eshop/backends/mongo_db.py`.
 
 ## 6. Porównanie modeli
 
 | Kryterium | SQLite (relacyjna) | PostgreSQL (rel.-ob.) | ZODB (obiektowa) | MongoDB (NoSQL) |
 |---|---|---|---|---|
-| Reprezentacja pozycji zamówienia | tabela `order_items` | tablica `order_line_t[]` | obiekty `OrderLine` | zagnieżdżone `lines[]` |
-| Relacje | FK | FK + tablice kompozytów | referencje obiektowe | identyfikatory dokumentów |
-| Dostęp | SQL | SQL + funkcje na typach | Python / graf obiektów | zapytania dokumentowe |
-| Transakcyjny checkout w tej implementacji | tak | tak | tak | **nie** (standalone) |
-| Integralność referencji | silne FK | częściowo FK + walidacja tablic | kontrola w aplikacji | kontrola w aplikacji |
-| Eksport / migracja danych | standardowy SQL / backup pliku | pg_dump | format trwałych obiektów | mongodump / BSON |
+| Liczba tabel / kolekcji | 7 tabel | 5 tabel obiektów + 7 typów | 7 klas, 3 indeksy w korzeniu | 5 kolekcji |
+| Pozycje zamówienia | tabela `pozycja_zamowienia` | tablica `pozycja_zamowienia_t[]` w wierszu | obiekty `PozycjaZamowienia` | zagnieżdżone `pozycje[]` |
+| Powiązania | FK | REF (uuid + FK), trigger dla tablic | referencje obiektowe | `ObjectId` |
+| Metody obliczeniowe | zapytania SQL | funkcje na typach | metody klas | w aplikacji |
+| Transakcyjny checkout | tak | tak | tak | **nie** (standalone) |
 
 ## 7. Scenariusz porównawczy na zajęcia
 
-1. Dla każdej bazy osobno: `Dane demo`.
-2. Otwórz produkt — obserwuj licznik wyświetleń.
-3. Zaloguj się jako klient, dodaj 2 sztuki produktu do koszyka, złóż zamówienie.
-4. Zaloguj się jako administrator, zmień cenę produktu.
-5. Zaloguj się ponownie jako klient i otwórz zamówienie — widoczna **stara** cena z momentu zakupu.
-6. Jako administrator zmień status zamówienia i sprawdź aktualizację.
-7. Zmień walutę na EUR i porównaj kwoty (kursy z danych demo).
-8. Porównaj strukturę: tabelę `order_items` w SQLite, pole `lines` o typie tablicy złożonej w PostgreSQL, `Order.lines` w ZODB, tablicę `lines[]` dokumentu MongoDB.
-
-To pokazuje różnice modelowania bez mieszania danych między bazami. Nie jest to benchmark wydajności: do takiego porównania konieczne są identyczne zbiory i odpowiednio przygotowana metodologia.
+1. Dla każdej bazy osobno: **Dane demo**.
+2. Otwórz szczegóły produktu — wskaźnik popularności rośnie o 1.
+3. Zaloguj się jako `klient`, dodaj 2 sztuki produktu do koszyka, złóż zamówienie (wskaźnik rośnie o 2).
+4. Zaloguj się jako `admin`, zmień cenę produktu.
+5. Otwórz zamówienie — widoczna **stara** cena z chwili zakupu.
+6. Zmień walutę na EUR i porównaj kwoty.
+7. Porównaj strukturę: tabela `pozycja_zamowienia` w SQLite, kolumna `pozycje` typu `pozycje_zamowienia_tab` w PostgreSQL, `Zamowienie.pozycje` w ZODB, tablica `pozycje[]` w dokumencie MongoDB.

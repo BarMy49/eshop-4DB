@@ -1,55 +1,61 @@
+-- SQLITE: model relacyjny odpowiadający diagramom (7 tabel).
+-- Klient, Kategoria, Produkt, Koszyk, Pozycja_Koszyka, Zamowienie, Pozycja_Zamowienia.
+-- Identyfikatory to UUID (TEXT), kwoty NUMERIC(10,2) w PLN.
 PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS categories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
-    parent_id INTEGER REFERENCES categories(id) ON DELETE RESTRICT
+
+CREATE TABLE IF NOT EXISTS klient (
+    id_klienta  TEXT PRIMARY KEY,
+    login       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    haslo_hash  TEXT NOT NULL,
+    imie        TEXT NOT NULL,
+    nazwisko    TEXT NOT NULL,
+    email       TEXT NOT NULL UNIQUE COLLATE NOCASE
 );
-CREATE TABLE IF NOT EXISTS products (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
-    name TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
-    views INTEGER NOT NULL DEFAULT 0 CHECK (views >= 0),
-    purchases INTEGER NOT NULL DEFAULT 0 CHECK (purchases >= 0),
-    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+
+CREATE TABLE IF NOT EXISTS kategoria (
+    id_kategorii     TEXT PRIMARY KEY,
+    nazwa_kategorii  TEXT NOT NULL UNIQUE
 );
-CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    full_name TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'klient' CHECK (role IN ('klient', 'admin')),
-    address TEXT NOT NULL DEFAULT ''
+
+CREATE TABLE IF NOT EXISTS produkt (
+    id_produktu            TEXT PRIMARY KEY,
+    id_kategorii           TEXT NOT NULL REFERENCES kategoria(id_kategorii) ON DELETE RESTRICT,
+    nazwa                  TEXT NOT NULL,
+    opis                   TEXT NOT NULL DEFAULT '',
+    cena_pln               NUMERIC(10,2) NOT NULL CHECK (cena_pln >= 0),
+    wskaznik_popularnosci  INTEGER NOT NULL DEFAULT 0 CHECK (wskaznik_popularnosci >= 0)
 );
-CREATE TABLE IF NOT EXISTS cart_items (
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    product_id INTEGER NOT NULL REFERENCES products(id),
-    quantity INTEGER NOT NULL CHECK (quantity > 0),
-    PRIMARY KEY (user_id, product_id)
+CREATE INDEX IF NOT EXISTS idx_produkt_kategoria ON produkt(id_kategorii);
+
+-- Klient 1 — 0..* Koszyk
+CREATE TABLE IF NOT EXISTS koszyk (
+    id_koszyka  TEXT PRIMARY KEY,
+    id_klienta  TEXT NOT NULL REFERENCES klient(id_klienta) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS orders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    status TEXT NOT NULL DEFAULT 'nowe' CHECK (status IN ('nowe', 'oplacone', 'wyslane', 'zrealizowane', 'anulowane')),
-    total_cents INTEGER NOT NULL CHECK (total_cents >= 0)
+CREATE INDEX IF NOT EXISTS idx_koszyk_klient ON koszyk(id_klienta);
+
+-- Koszyk 1 ◆— 0..* Pozycja_Koszyka 0..* — 1 Produkt
+CREATE TABLE IF NOT EXISTS pozycja_koszyka (
+    id_koszyka   TEXT NOT NULL REFERENCES koszyk(id_koszyka) ON DELETE CASCADE,
+    id_produktu  TEXT NOT NULL REFERENCES produkt(id_produktu) ON DELETE CASCADE,
+    ilosc        INTEGER NOT NULL CHECK (ilosc > 0),
+    PRIMARY KEY (id_koszyka, id_produktu)
 );
-CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
-CREATE TABLE IF NOT EXISTS order_items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-    product_id INTEGER NOT NULL REFERENCES products(id),
-    name_snapshot TEXT NOT NULL,
-    quantity INTEGER NOT NULL CHECK (quantity > 0),
-    unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0)
+
+-- Klient 1 — 0..* Zamowienie
+CREATE TABLE IF NOT EXISTS zamowienie (
+    id_zamowienia  TEXT PRIMARY KEY,
+    id_klienta     TEXT NOT NULL REFERENCES klient(id_klienta) ON DELETE RESTRICT,
+    data_zlozenia  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    laczna_kwota   NUMERIC(10,2) NOT NULL CHECK (laczna_kwota >= 0)
 );
-CREATE TABLE IF NOT EXISTS exchange_rates (
-    code TEXT PRIMARY KEY CHECK (length(code) = 3),
-    per_pln TEXT NOT NULL
+CREATE INDEX IF NOT EXISTS idx_zamowienie_klient ON zamowienie(id_klienta);
+
+-- Zamowienie 1 ◆— 0..* Pozycja_Zamowienia 0..* — 1 Produkt
+CREATE TABLE IF NOT EXISTS pozycja_zamowienia (
+    id_zamowienia           TEXT NOT NULL REFERENCES zamowienie(id_zamowienia) ON DELETE CASCADE,
+    id_produktu             TEXT NOT NULL REFERENCES produkt(id_produktu) ON DELETE RESTRICT,
+    ilosc                   INTEGER NOT NULL CHECK (ilosc > 0),
+    cena_w_momencie_zakupu  NUMERIC(10,2) NOT NULL CHECK (cena_w_momencie_zakupu >= 0),
+    PRIMARY KEY (id_zamowienia, id_produktu)
 );
-CREATE VIEW IF NOT EXISTS product_popularity AS
-    SELECT p.id, p.name, p.views, p.purchases
-      FROM products p WHERE p.active = 1
-     ORDER BY p.purchases DESC, p.views DESC, p.id;
