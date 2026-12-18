@@ -25,7 +25,7 @@ def main() -> int:
             store = make_backend(name)
             if args.write:
                 seed_demo(store)
-                user = store.get_user_by_email("klient@demo.local")
+                user = store.get_user_by_login("klient")
                 products = store.list_products()
                 assert user and products
                 pid = products[0]["id"]

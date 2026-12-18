@@ -7,8 +7,9 @@ import os
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-STATUSES = ("nowe", "oplacone", "wyslane", "zrealizowane", "anulowane")
-ROLES = ("klient", "admin")
+# Kursy walut nie są częścią schematów baz (diagramy ich nie przewidują):
+# stała konfiguracja aplikacji, liczba jednostek waluty za 1 PLN.
+RATES = {"PLN": "1", "EUR": "0.23", "USD": "0.25", "GBP": "0.20"}
 
 
 class ShopError(ValueError):
@@ -31,6 +32,18 @@ def cents(value: str | float | int | Decimal) -> int:
         raise ShopError("Nieprawidłowa kwota.") from exc
 
 
+def to_decimal(price_cents: int) -> Decimal:
+    """Grosze -> kwota PLN z dwoma miejscami (NUMBER(10,2) / BigDecimal / Decimal128)."""
+    return (Decimal(int(price_cents)) / 100).quantize(Decimal("0.01"))
+
+
+def from_decimal(value) -> int:
+    """Kwota PLN z bazy (Decimal, float, str, Decimal128) -> grosze."""
+    if hasattr(value, "to_decimal"):
+        value = value.to_decimal()
+    return int((Decimal(str(value)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def price_str(price_cents: int) -> str:
     return f"{Decimal(price_cents) / 100:.2f}"
 
@@ -44,6 +57,21 @@ def validate_email(email: str) -> str:
     email = email.strip().lower()
     require(bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)), "Niepoprawny e-mail.")
     return email
+
+
+def validate_login(login: str) -> str:
+    login = login.strip().lower()
+    require(bool(re.fullmatch(r"[a-z0-9_.-]{3,50}", login)), "Login: 3–50 znaków (litery, cyfry, _ . -).")
+    return login
+
+
+def admin_logins() -> set[str]:
+    """Diagramy nie mają kolumny roli; administratorów wskazuje konfiguracja."""
+    return {x.strip().lower() for x in os.getenv("ESHOP_ADMINS", "admin").split(",") if x.strip()}
+
+
+def is_admin(user: dict | None) -> bool:
+    return bool(user) and user["login"] in admin_logins()
 
 
 def hash_password(password: str) -> str:
@@ -76,15 +104,11 @@ def positive_int(value: str | int, field: str = "Liczba") -> int:
 
 def seed_demo(store) -> str:
     """Idempotentne demo, świadomie włączane przez operatora TUI."""
-    existing_rates = {r["code"] for r in store.list_rates()}
-    for code, rate in (("PLN", "1"), ("EUR", "0.23"), ("USD", "0.25"), ("GBP", "0.20")):
-        if code not in existing_rates:
-            store.save_rate(code, rate)
     existing_categories = {x["name"]: x["id"] for x in store.list_categories()}
     for name in ("Nabiał", "Pieczywo", "Napoje", "Owoce i warzywa"):
         if name not in existing_categories:
-            existing_categories[name] = store.add_category(name, None)
-    existing_products = {x["name"] for x in store.list_products(include_inactive=True)}
+            existing_categories[name] = store.add_category(name)
+    existing_products = {x["name"] for x in store.list_products()}
     items = [
         ("Mleko 2% 1 l", "Nabiał", "Mleko pasteryzowane", 449),
         ("Jogurt naturalny 400 g", "Nabiał", "Jogurt bez dodatku cukru", 329),
@@ -98,8 +122,8 @@ def seed_demo(store) -> str:
     for name, category, desc, amount in items:
         if name not in existing_products:
             store.add_product(name, existing_categories[category], desc, amount)
-    if not store.get_user_by_email("admin@demo.local"):
-        store.create_user("admin@demo.local", hash_password("Demo123!change"), "Administrator", "admin", "Białystok")
-    if not store.get_user_by_email("klient@demo.local"):
-        store.create_user("klient@demo.local", hash_password("Demo123!change"), "Klient Demo", "klient", "Białystok")
-    return "Załadowano przykładowe kategorie, produkty, kursy i konta."
+    for login, first, last, email in (("admin", "Adam", "Administrator", "admin@demo.local"),
+                                      ("klient", "Krystyna", "Klient", "klient@demo.local")):
+        if not store.get_user_by_login(login):
+            store.create_user(login, hash_password("Demo123!change"), first, last, email)
+    return "Załadowano przykładowe kategorie, produkty i konta (admin / klient)."

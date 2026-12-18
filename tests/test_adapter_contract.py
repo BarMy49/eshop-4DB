@@ -6,9 +6,8 @@ ROOT = Path(__file__).resolve().parents[1] / "eshop" / "backends"
 METHODS = {
     "close", "list_categories", "add_category", "update_category", "delete_category",
     "list_products", "get_product", "add_product", "update_product", "delete_product", "record_view",
-    "list_users", "get_user_by_email", "create_user", "update_user",
-    "get_cart", "set_cart_item", "checkout", "list_orders", "set_order_status",
-    "list_rates", "save_rate", "delete_rate",
+    "list_users", "get_user_by_login", "create_user", "update_user",
+    "get_cart", "set_cart_item", "checkout", "list_orders",
 }
 
 

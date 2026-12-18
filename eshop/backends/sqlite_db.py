@@ -1,13 +1,21 @@
-"""Ściśle relacyjny wariant: normalizacja, FK, tabele łącznikowe, ACID."""
+"""Relacyjny wariant: 7 znormalizowanych tabel, klucze obce, transakcje ACID."""
 from __future__ import annotations
 
 import sqlite3
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from eshop.core import require, STATUSES, ROLES
+
+from eshop.core import from_decimal, require, to_decimal
+
+
+def _new_id() -> str:
+    return str(uuid.uuid4())
 
 
 class SQLiteStore:
     label = "SQLite · relacyjna"
+
     def __init__(self, path: str):
         target = Path(path).expanduser().resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -28,120 +36,157 @@ class SQLiteStore:
         row = self.conn.execute(sql, args).fetchone()
         return dict(row) if row is not None else None
 
+    # --- kategorie -------------------------------------------------------
     def list_categories(self):
-        return self._all("SELECT * FROM categories ORDER BY name")
+        return self._all("SELECT id_kategorii AS id, nazwa_kategorii AS name FROM kategoria ORDER BY nazwa_kategorii")
 
-    def add_category(self, name, parent_id=None):
+    def add_category(self, name):
+        id = _new_id()
         with self.conn:
-            cursor = self.conn.execute("INSERT INTO categories(name,parent_id) VALUES (?,?)", (name.strip(), parent_id))
-            return cursor.lastrowid
+            self.conn.execute("INSERT INTO kategoria(id_kategorii,nazwa_kategorii) VALUES (?,?)", (id, name.strip()))
+        return id
 
-    def update_category(self, id, name, parent_id=None):
-        require(parent_id != id, "Kategoria nie może być swoim rodzicem.")
+    def update_category(self, id, name):
         with self.conn:
-            self.conn.execute("UPDATE categories SET name=?,parent_id=? WHERE id=?", (name.strip(), parent_id, id))
+            self.conn.execute("UPDATE kategoria SET nazwa_kategorii=? WHERE id_kategorii=?", (name.strip(), id))
 
     def delete_category(self, id):
         with self.conn:
-            self.conn.execute("DELETE FROM categories WHERE id=?", (id,))
+            self.conn.execute("DELETE FROM kategoria WHERE id_kategorii=?", (id,))
 
-    def list_products(self, include_inactive=False):
-        where = "" if include_inactive else "WHERE p.active=1"
-        return self._all(f"SELECT p.*, c.name AS category FROM products p JOIN categories c ON c.id=p.category_id {where} ORDER BY p.id")
+    # --- produkty --------------------------------------------------------
+    _PRODUCT = ("SELECT p.id_produktu AS id, p.id_kategorii AS category_id, k.nazwa_kategorii AS category, "
+                "p.nazwa AS name, p.opis AS description, p.cena_pln, p.wskaznik_popularnosci AS popularity "
+                "FROM produkt p JOIN kategoria k ON k.id_kategorii=p.id_kategorii")
+
+    @staticmethod
+    def _product(row):
+        if row is not None:
+            row["price_cents"] = from_decimal(row.pop("cena_pln"))
+        return row
+
+    def list_products(self):
+        return [self._product(r) for r in self._all(self._PRODUCT + " ORDER BY p.nazwa")]
 
     def get_product(self, id):
-        return self._one("SELECT * FROM products WHERE id=?", (id,))
+        return self._product(self._one(self._PRODUCT + " WHERE p.id_produktu=?", (id,)))
 
     def add_product(self, name, category_id, description, price_cents):
+        id = _new_id()
         with self.conn:
-            cur = self.conn.execute("INSERT INTO products(name,category_id,description,price_cents) VALUES (?,?,?,?)", (name.strip(), category_id, description, price_cents))
-            return cur.lastrowid
+            self.conn.execute("INSERT INTO produkt(id_produktu,id_kategorii,nazwa,opis,cena_pln) VALUES (?,?,?,?,?)",
+                              (id, category_id, name.strip(), description, str(to_decimal(price_cents))))
+        return id
 
     def update_product(self, id, name, category_id, description, price_cents):
         with self.conn:
-            self.conn.execute("UPDATE products SET name=?,category_id=?,description=?,price_cents=?,active=1 WHERE id=?", (name.strip(), category_id, description, price_cents, id))
+            self.conn.execute("UPDATE produkt SET nazwa=?,id_kategorii=?,opis=?,cena_pln=? WHERE id_produktu=?",
+                              (name.strip(), category_id, description, str(to_decimal(price_cents)), id))
 
     def delete_product(self, id):
-        # Soft delete zachowuje historię zamówień.
+        # Pozycje koszyków usuwa ON DELETE CASCADE; pozycje zamówień blokują usunięcie (RESTRICT).
+        require(self._one("SELECT 1 FROM pozycja_zamowienia WHERE id_produktu=?", (id,)) is None,
+                "Produkt występuje w zamówieniach — nie można go usunąć.")
         with self.conn:
-            self.conn.execute("UPDATE products SET active=0 WHERE id=?", (id,))
-            self.conn.execute("DELETE FROM cart_items WHERE product_id=?", (id,))
+            self.conn.execute("DELETE FROM produkt WHERE id_produktu=?", (id,))
 
     def record_view(self, id):
         with self.conn:
-            self.conn.execute("UPDATE products SET views=views+1 WHERE id=? AND active=1", (id,))
+            self.conn.execute("UPDATE produkt SET wskaznik_popularnosci=wskaznik_popularnosci+1 WHERE id_produktu=?", (id,))
+
+    # --- klienci ---------------------------------------------------------
+    _USER = "SELECT id_klienta AS id, login, imie AS first_name, nazwisko AS last_name, email"
 
     def list_users(self):
-        return self._all("SELECT id,email,full_name,role,address FROM users ORDER BY id")
+        return self._all(self._USER + " FROM klient ORDER BY login")
 
-    def get_user_by_email(self, email):
-        return self._one("SELECT * FROM users WHERE email=?", (email.lower().strip(),))
+    def get_user_by_login(self, login):
+        return self._one(self._USER + ", haslo_hash AS password_hash FROM klient WHERE login=?", (login.strip().lower(),))
 
-    def create_user(self, email, password_hash, full_name, role="klient", address=""):
-        require(role in ROLES, "Nieznana rola.")
+    def create_user(self, login, password_hash, first_name, last_name, email):
+        id = _new_id()
         with self.conn:
-            return self.conn.execute("INSERT INTO users(email,password_hash,full_name,role,address) VALUES (?,?,?,?,?)", (email, password_hash, full_name, role, address)).lastrowid
+            self.conn.execute("INSERT INTO klient(id_klienta,login,haslo_hash,imie,nazwisko,email) VALUES (?,?,?,?,?,?)",
+                              (id, login, password_hash, first_name, last_name, email))
+        return id
 
-    def update_user(self, id, full_name, address, role):
-        require(role in ROLES, "Nieznana rola.")
+    def update_user(self, id, first_name, last_name, email):
         with self.conn:
-            self.conn.execute("UPDATE users SET full_name=?,address=?,role=? WHERE id=?", (full_name, address, role, id))
+            self.conn.execute("UPDATE klient SET imie=?,nazwisko=?,email=? WHERE id_klienta=?", (first_name, last_name, email, id))
+
+    # --- koszyk ----------------------------------------------------------
+    def _cart_id(self, user_id, create=False):
+        row = self._one("SELECT id_koszyka FROM koszyk WHERE id_klienta=? ORDER BY rowid LIMIT 1", (user_id,))
+        if row:
+            return row["id_koszyka"]
+        if not create:
+            return None
+        require(self._one("SELECT 1 FROM klient WHERE id_klienta=?", (user_id,)) is not None, "Nieznany klient.")
+        id = _new_id()
+        self.conn.execute("INSERT INTO koszyk(id_koszyka,id_klienta) VALUES (?,?)", (id, user_id))
+        return id
 
     def get_cart(self, user_id):
-        return self._all("SELECT c.product_id,p.name,p.price_cents,c.quantity FROM cart_items c JOIN products p ON c.product_id=p.id WHERE c.user_id=? ORDER BY c.product_id", (user_id,))
+        rows = self._all("SELECT pk.id_produktu AS product_id, p.nazwa AS name, p.cena_pln, pk.ilosc AS quantity "
+                         "FROM koszyk k JOIN pozycja_koszyka pk ON pk.id_koszyka=k.id_koszyka "
+                         "JOIN produkt p ON p.id_produktu=pk.id_produktu WHERE k.id_klienta=? ORDER BY p.nazwa", (user_id,))
+        for r in rows:
+            r["price_cents"] = from_decimal(r.pop("cena_pln"))
+        return rows
 
     def set_cart_item(self, user_id, product_id, quantity):
         require(quantity >= 0, "Ilość nie może być ujemna.")
         with self.conn:
+            cart = self._cart_id(user_id, create=quantity > 0)
             if quantity == 0:
-                self.conn.execute("DELETE FROM cart_items WHERE user_id=? AND product_id=?", (user_id, product_id))
-            else:
-                product = self.get_product(product_id)
-                require(product is not None and bool(product["active"]), "Produkt jest niedostępny.")
-                self.conn.execute("INSERT INTO cart_items(user_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(user_id,product_id) DO UPDATE SET quantity=excluded.quantity", (user_id, product_id, quantity))
+                if cart:
+                    self.conn.execute("DELETE FROM pozycja_koszyka WHERE id_koszyka=? AND id_produktu=?", (cart, product_id))
+                return
+            require(self.get_product(product_id) is not None, "Produkt jest niedostępny.")
+            self.conn.execute("INSERT INTO pozycja_koszyka(id_koszyka,id_produktu,ilosc) VALUES (?,?,?) "
+                              "ON CONFLICT(id_koszyka,id_produktu) DO UPDATE SET ilosc=excluded.ilosc",
+                              (cart, product_id, quantity))
 
     def checkout(self, user_id):
-        # BEGIN IMMEDIATE gwarantuje jednolite odczytanie cen przy tworzeniu zamówienia.
+        # BEGIN IMMEDIATE: spójny odczyt cen i atomowy zapis zamówienia z pozycjami.
         self.conn.execute("BEGIN IMMEDIATE")
         try:
-            items = self._all("SELECT c.product_id,c.quantity,p.name,p.price_cents,p.active FROM cart_items c JOIN products p ON p.id=c.product_id WHERE c.user_id=?", (user_id,))
+            cart = self._cart_id(user_id)
+            items = self._all("SELECT pk.id_produktu, pk.ilosc, p.cena_pln FROM pozycja_koszyka pk "
+                              "JOIN produkt p ON p.id_produktu=pk.id_produktu WHERE pk.id_koszyka=?", (cart,)) if cart else []
             require(bool(items), "Koszyk jest pusty.")
-            require(all(x["active"] for x in items), "Koszyk zawiera nieaktywne produkty.")
-            total = sum(x["quantity"] * x["price_cents"] for x in items)
-            cur = self.conn.execute("INSERT INTO orders(user_id,total_cents) VALUES (?,?)", (user_id, total))
-            for item in items:
-                self.conn.execute("INSERT INTO order_items(order_id,product_id,name_snapshot,quantity,unit_price_cents) VALUES(?,?,?,?,?)", (cur.lastrowid, item["product_id"], item["name"], item["quantity"], item["price_cents"]))
-                self.conn.execute("UPDATE products SET purchases=purchases+? WHERE id=?", (item["quantity"],item["product_id"]))
-            self.conn.execute("DELETE FROM cart_items WHERE user_id=?", (user_id,))
+            total = sum(x["ilosc"] * from_decimal(x["cena_pln"]) for x in items)
+            order_id = _new_id()
+            now = datetime.now(timezone.utc).isoformat(sep=" ", timespec="seconds")
+            self.conn.execute("INSERT INTO zamowienie(id_zamowienia,id_klienta,data_zlozenia,laczna_kwota) VALUES (?,?,?,?)",
+                              (order_id, user_id, now, str(to_decimal(total))))
+            for x in items:
+                self.conn.execute("INSERT INTO pozycja_zamowienia(id_zamowienia,id_produktu,ilosc,cena_w_momencie_zakupu) VALUES (?,?,?,?)",
+                                  (order_id, x["id_produktu"], x["ilosc"], str(to_decimal(from_decimal(x["cena_pln"])))))
+                self.conn.execute("UPDATE produkt SET wskaznik_popularnosci=wskaznik_popularnosci+? WHERE id_produktu=?",
+                                  (x["ilosc"], x["id_produktu"]))
+            self.conn.execute("DELETE FROM pozycja_koszyka WHERE id_koszyka=?", (cart,))
             self.conn.commit()
-            return cur.lastrowid
+            return order_id
         except Exception:
             self.conn.rollback()
             raise
 
+    # --- zamówienia ------------------------------------------------------
     def list_orders(self, user_id=None):
-        sql = "SELECT o.*,u.email AS customer FROM orders o JOIN users u ON u.id=o.user_id"
+        sql = ("SELECT z.id_zamowienia AS id, z.id_klienta AS user_id, k.login AS customer, "
+               "z.data_zlozenia AS created_at, z.laczna_kwota FROM zamowienie z JOIN klient k ON k.id_klienta=z.id_klienta")
         args = ()
         if user_id is not None:
-            sql += " WHERE o.user_id=?"; args = (user_id,)
-        rows = self._all(sql + " ORDER BY o.id DESC", args)
+            sql += " WHERE z.id_klienta=?"
+            args = (user_id,)
+        rows = self._all(sql + " ORDER BY z.data_zlozenia DESC, z.rowid DESC", args)
         for row in rows:
-            row["lines"] = self._all("SELECT product_id,name_snapshot AS name,quantity,unit_price_cents FROM order_items WHERE order_id=? ORDER BY id", (row["id"],))
+            row["total_cents"] = from_decimal(row.pop("laczna_kwota"))
+            lines = self._all("SELECT pz.id_produktu AS product_id, p.nazwa AS name, pz.ilosc AS quantity, pz.cena_w_momencie_zakupu "
+                              "FROM pozycja_zamowienia pz JOIN produkt p ON p.id_produktu=pz.id_produktu "
+                              "WHERE pz.id_zamowienia=? ORDER BY p.nazwa", (row["id"],))
+            for line in lines:
+                line["unit_price_cents"] = from_decimal(line.pop("cena_w_momencie_zakupu"))
+            row["lines"] = lines
         return rows
-
-    def set_order_status(self, id, status):
-        require(status in STATUSES, "Nieznany status zamówienia.")
-        with self.conn:
-            self.conn.execute("UPDATE orders SET status=? WHERE id=?", (status,id))
-
-    def list_rates(self):
-        return self._all("SELECT code,per_pln FROM exchange_rates ORDER BY code")
-
-    def save_rate(self, code, per_pln):
-        with self.conn:
-            self.conn.execute("INSERT INTO exchange_rates(code,per_pln) VALUES (?,?) ON CONFLICT(code) DO UPDATE SET per_pln=excluded.per_pln", (code.upper(), str(per_pln)))
-
-    def delete_rate(self, code):
-        require(code != "PLN", "Nie można usunąć waluty bazowej.")
-        with self.conn:
-            self.conn.execute("DELETE FROM exchange_rates WHERE code=?", (code,))
